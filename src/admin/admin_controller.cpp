@@ -319,8 +319,8 @@ std::string AdminAssetContentType(const std::string& file_name) {
 }
 
 std::string AdminDisabledHtml() {
-  return "<!doctype html><html><head><meta charset=\"utf-8\"><title>CrossDesk "
-         "Admin</title></head><body><h1>CrossDesk Admin</h1><p>Admin "
+  return "<!doctype html><html><head><meta charset=\"utf-8\"><title>VendiDesk "
+         "Admin</title></head><body><h1>VendiDesk Admin</h1><p>Admin "
          "dashboard is not enabled. Set ADMIN_USERNAME and ADMIN_PASSWORD to "
          "enable it.</p></body></html>";
 }
@@ -657,8 +657,8 @@ AdminHttpResponse AdminController::HandleAdminPage() {
   if (!ReadAdminWebFile("index.html", &body)) {
     return HtmlResponse(
         500,
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>CrossDesk "
-        "Admin</title></head><body><h1>CrossDesk Admin</h1><p>Admin frontend "
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>VendiDesk "
+        "Admin</title></head><body><h1>VendiDesk Admin</h1><p>Admin frontend "
         "assets were not found.</p></body></html>");
   }
   const std::string version = CROSSDESK_SERVER_VERSION;

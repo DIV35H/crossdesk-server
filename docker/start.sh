@@ -64,7 +64,7 @@ else
 fi
 
 # start crossdesk-server as main foreground process
-echo "Starting crossdesk-server..."
+echo "Starting vendidesk-server..."
 echo "Certificate directory: $CERT_DIR"
 echo "Certificate files:"
 ls -la "$CERT_DIR" || echo "Warning: Cannot list certificate directory"

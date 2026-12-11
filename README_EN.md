@@ -1,3 +1,8 @@
+> **VendiDesk Server** is a modified version of CrossDesk Server, maintained separately for
+> our own use. It is not the official CrossDesk product and is not affiliated with or endorsed
+> by the CrossDesk project. See [vendidesk/NOTICE.md](vendidesk/NOTICE.md) and
+> [vendidesk/CHANGES.md](vendidesk/CHANGES.md). The original README follows unchanged.
+
 # CrossDesk Server
 
 CrossDesk Server provides device registration, presence, remote-session signaling, and temporary TURN credentials for [CrossDesk](https://github.com/kunkundi/crossdesk). It uses WSS for signaling, stores device records and active sessions in SQLite, and includes a web admin dashboard.

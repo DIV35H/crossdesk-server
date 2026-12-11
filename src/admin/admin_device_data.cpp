@@ -76,7 +76,7 @@ AdminHttpResponse AdminController::HandleDeviceData(
       // Validated ID is restricted to ASCII letters/digits/hyphens/underscores.
       response.headers.push_back(
           {"Content-Disposition",
-           "attachment; filename=\"crossdesk-device-" + id + ".json\""});
+           "attachment; filename=\"vendidesk-device-" + id + ".json\""});
       // Internal confirmation/audit fields do not belong in user-facing
       // exports.
       auto data = result["data"];

@@ -1,3 +1,8 @@
+> **VendiDesk Server** is a modified version of CrossDesk Server, maintained separately for
+> our own use. It is not the official CrossDesk product and is not affiliated with or endorsed
+> by the CrossDesk project. See [vendidesk/NOTICE.md](vendidesk/NOTICE.md) and
+> [vendidesk/CHANGES.md](vendidesk/CHANGES.md). The original README follows unchanged.
+
 # CrossDesk Server
 
 为 [CrossDesk](https://github.com/kunkundi/crossdesk) 提供设备注册、在线状态、远程会话信令与临时 TURN 凭据，内置 Web 管理后台。信令使用 WSS，设备资料、在线状态与活动会话使用 SQLite 持久化。

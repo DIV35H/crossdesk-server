@@ -34,3 +34,6 @@ workflows/
 *.log
 *.tmp
 *.cache
+
+# VendiDesk notice is shipped inside the image
+!vendidesk/NOTICE.md

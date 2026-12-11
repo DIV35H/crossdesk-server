@@ -3,8 +3,8 @@ services:
     build:
       context: .
       dockerfile: docker/dockerfile
-    image: "${CROSSDESK_IMAGE:-crossdesk/crossdesk-server:latest}"
-    container_name: crossdesk_server
+    image: "${CROSSDESK_IMAGE:-vendidesk/vendidesk-server:latest}"
+    container_name: vendidesk_server
     network_mode: host
     restart: unless-stopped
     stop_grace_period: 20s
@@ -13,7 +13,6 @@ services:
         soft: ${CROSSDESK_NOFILE:-32768}
         hard: ${CROSSDESK_NOFILE:-32768}
     environment:
-      CROSSDESK_UPDATE_DIR: /run/crossdesk-update
       EXTERNAL_IP: "${EXTERNAL_IP:?Set EXTERNAL_IP in .env}"
       CROSSDESK_MAX_CONNECTIONS: "${CROSSDESK_MAX_CONNECTIONS:-8192}"
       CROSSDESK_MAX_HANDSHAKES: "${CROSSDESK_MAX_HANDSHAKES:-128}"
@@ -44,8 +43,6 @@ services:
       ADMIN_USERNAME: "${ADMIN_USERNAME:-}"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
     volumes:
-      - /var/lib/crossdesk-updater/control:/run/crossdesk-update:ro
-      - /var/lib/crossdesk-updater/control/requests:/run/crossdesk-update/requests:rw
       - "${CROSSDESK_DATA_DIR:-/var/lib/crossdesk}:/var/lib/crossdesk"
       - "${CROSSDESK_LOG_DIR:-/var/log/crossdesk}:/var/log/crossdesk"
     healthcheck:
@@ -63,7 +60,7 @@ services:
 
   coturn:
     image: "${COTURN_IMAGE:-coturn/coturn:4.17.2-r0-debian@sha256:aa68aab64a3b929d57fc2924c98ea447bf996cf8dade2508e7b71eaf23f1f14e}"
-    container_name: crossdesk_coturn
+    container_name: vendidesk_coturn
     network_mode: host
     restart: unless-stopped
     user: "0:0"

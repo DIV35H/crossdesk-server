@@ -117,7 +117,7 @@
       'Overview': '运行概览',
       'Data management': '数据管理',
       'About': '关于',
-      'Device registration, client presence and remote session services for CrossDesk.': '为 CrossDesk 提供设备注册、在线状态和远程会话服务。',
+      'Device registration, client presence and remote session services for VendiDesk.': '为 VendiDesk 提供设备注册、在线状态和远程会话服务。',
       'Server version': '服务端版本',
       'License': '开源许可证',
       'Project resources': '项目资源',
@@ -377,7 +377,7 @@
 
     function updateDocumentTitle() {
       const title = loginView.classList.contains('hidden') ? pageLabels[currentPage] : 'Admin Login';
-      document.title = `${t(title)} · CrossDesk`;
+      document.title = `${t(title)} · VendiDesk`;
       const headerPage = document.getElementById('header-page');
       if (headerPage) headerPage.textContent = t(title);
     }
@@ -1735,7 +1735,7 @@
         if (action === 'export') {
           const url = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2)], {type: 'application/json'}));
           const link = document.createElement('a');
-          link.href = url; link.download = `crossdesk-device-${body.device_id}.json`;
+          link.href = url; link.download = `vendidesk-device-${body.device_id}.json`;
           document.body.appendChild(link); link.click(); link.remove();
           setTimeout(() => URL.revokeObjectURL(url), 1000);
           setMessage('data-status', 'Export downloaded. Handle the file securely before sharing it with the verified requester.');

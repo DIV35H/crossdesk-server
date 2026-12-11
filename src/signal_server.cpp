@@ -121,7 +121,7 @@ SignalServer::SignalServer(uint16_t port, std::string certs_dir,
                            std::string db_path)
     : diagnostic_instance_(DiagnosticInstance()), port_(port), certs_dir_(std::move(certs_dir)) {
   LOG_INFO(
-      "Starting CrossDesk Signaling Server on port {}, certs_dir: {}, "
+      "Starting VendiDesk Signaling Server on port {}, certs_dir: {}, "
       "db_path: {}",
       port_, certs_dir_, db_path);
 

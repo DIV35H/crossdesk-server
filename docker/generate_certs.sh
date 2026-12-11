@@ -33,7 +33,7 @@ FULLCHAIN_CERT="$OUTPUT_DIR/api.crossdesk.cn_fullchain.crt"
 SAN_CONF="$OUTPUT_DIR/san.cnf"
 
 # 证书主题
-SUBJ="/C=CN/ST=Zhejiang/L=Hangzhou/O=CrossDesk/OU=CrossDesk/CN=$SERVER_IP"
+SUBJ="/O=VendiDesk/OU=VendiDesk/CN=$SERVER_IP"
 
 # 1. 生成根证书
 echo "Generating root private key..."
@@ -61,11 +61,8 @@ req_extensions = req_ext
 prompt = no
 
 [ req_distinguished_name ]
-C = CN
-ST = Zhejiang
-L = Hangzhou
-O = CrossDesk
-OU = CrossDesk
+O = VendiDesk
+OU = VendiDesk
 CN = $SERVER_IP
 
 [ req_ext ]
