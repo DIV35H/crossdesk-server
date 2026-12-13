@@ -41,10 +41,11 @@ bool IsJson(const std::string& content_type) {
 }
 }  // namespace
 
-Portal::Portal(TechnicianStore& technicians, SessionStore& sessions,
+Portal::Portal(TechnicianStore& technicians, SessionStore& sessions, LibraryStore& library,
                std::function<int64_t()> now, DeviceAuthLimiter::Now limiter_now)
     : technicians_(technicians),
       sessions_(sessions),
+      library_(library),
       now_(std::move(now)),
       setup_limiter_(limiter_now, 10, 5, DeviceAuthLimiter::Policy::Exponential) {}
 
@@ -124,6 +125,25 @@ PortalResponse Portal::Handle(const PortalRequest& request) {
       response.body.clear();
       return response;
     }
+    if (path == "/api/portal/check-admin") {
+      // Used by nginx before the server console: 204 only for signed-in admins.
+      const auto current = Load(request);
+      const bool admin = current && current->session.stage == Stage::Active &&
+                         current->technician.role == Role::Admin;
+      PortalResponse response = Json(admin ? 204 : 401, json::object());
+      response.body.clear();
+      return response;
+    }
+    if (path == "/api/portal/devices") {
+      const auto current = Load(request);
+      if (!current || current->session.stage != Stage::Active) return Error(401, "not_signed_in");
+      return MyDevices(*current);
+    }
+    if (path.rfind("/api/portal/admin/", 0) == 0) {
+      const auto current = Load(request);
+      if (!current || current->session.stage != Stage::Active) return Error(401, "not_signed_in");
+      return Admin(request, *current, path, json());
+    }
     if (path == "/api/portal/session") {
       const auto current = Load(request);
       if (!current) return Error(401, "not_signed_in");
@@ -148,6 +168,10 @@ PortalResponse Portal::Handle(const PortalRequest& request) {
   if (path == "/api/portal/totp/setup/start") return TotpSetupStart(request, *current);
   if (path == "/api/portal/totp/setup/finish") return TotpSetupFinish(request, *current, body);
   if (path == "/api/portal/totp") return TotpVerify(request, *current, body);
+  if (path.rfind("/api/portal/admin/", 0) == 0) {
+    if (current->session.stage != Stage::Active) return Error(401, "not_signed_in");
+    return Admin(request, *current, path, body);
+  }
   return Error(404, "not_found");
 }
 
@@ -299,6 +323,31 @@ PortalResponse Portal::SessionInfo(const Current& current) {
                     {"role", RoleName(current.technician.role)},
                     {"expires_at", current.session.expires_at},
                     {"idle_timeout_seconds", SessionStore::kIdleSeconds}});
+}
+
+json Portal::DeviceJson(const DeviceRecord& d, bool admin) {
+  json out = {{"device_id", d.device_id},
+              {"name", d.name},
+              {"online", d.online},
+              {"platform", d.client_platform},
+              {"version", d.client_version},
+              {"last_seen", d.presence_updated_at},
+              {"groups", d.group_names}};
+  if (admin) {
+    out["notes"] = d.notes;
+    out["enrolled_at"] = d.enrolled_at;
+    out["enrolled_by"] = d.enrolled_by;
+    out["technician_ids"] = d.technician_ids;
+    out["group_ids"] = d.group_ids;
+  }
+  return out;
+}
+
+PortalResponse Portal::MyDevices(const Current& current) {
+  json devices = json::array();
+  for (const auto& device : library_.AccessibleDevices(current.technician.id))
+    devices.push_back(DeviceJson(device, false));
+  return Json(200, {{"devices", devices}});
 }
 
 PortalResponse Portal::Logout(const PortalRequest& request) {

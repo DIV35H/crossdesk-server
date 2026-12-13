@@ -1,0 +1,377 @@
+/*
+ * VendiDesk addition (not part of upstream CrossDesk Server).
+ * Licensed under the LGPL-3.0, like the rest of this server.
+ *
+ * Admin part of the portal API: technicians, groups, devices, audit trail.
+ * Only fully signed-in accounts with the admin role get here; the role is
+ * read from the database on every request. Every change is written to the
+ * audit trail with the admin's user name and address.
+ */
+
+#include <string>
+
+#include "log.h"
+#include "portal.h"
+
+namespace vendidesk {
+namespace {
+
+using json = nlohmann::json;
+
+const char* RoleText(Role role) { return role == Role::Admin ? "admin" : "technician"; }
+
+std::optional<std::string> Text(const json& body, const char* name, size_t limit, bool required = true) {
+  const auto it = body.find(name);
+  if (it == body.end()) return required ? std::nullopt : std::optional<std::string>("");
+  if (!it->is_string()) return std::nullopt;
+  auto value = it->get<std::string>();
+  if (value.size() > limit) return std::nullopt;
+  return value;
+}
+
+std::optional<int64_t> Id(const json& body, const char* name) {
+  const auto it = body.find(name);
+  if (it == body.end() || !it->is_number_integer()) return std::nullopt;
+  const auto value = it->get<int64_t>();
+  if (value <= 0) return std::nullopt;
+  return value;
+}
+
+// A list of positive integer IDs; missing means "not changing".
+bool Ids(const json& body, const char* name, std::optional<std::vector<int64_t>>& out) {
+  const auto it = body.find(name);
+  if (it == body.end()) return true;
+  if (!it->is_array() || it->size() > LibraryStore::kMaxListSize) return false;
+  std::vector<int64_t> ids;
+  for (const auto& item : *it) {
+    if (!item.is_number_integer() || item.get<int64_t>() <= 0) return false;
+    ids.push_back(item.get<int64_t>());
+  }
+  out = std::move(ids);
+  return true;
+}
+
+bool DeviceIds(const json& body, const char* name, std::optional<std::vector<std::string>>& out) {
+  const auto it = body.find(name);
+  if (it == body.end()) return true;
+  if (!it->is_array() || it->size() > LibraryStore::kMaxListSize) return false;
+  std::vector<std::string> ids;
+  for (const auto& item : *it) {
+    if (!item.is_string() || !LibraryStore::ValidDeviceId(item.get<std::string>())) return false;
+    ids.push_back(item.get<std::string>());
+  }
+  out = std::move(ids);
+  return true;
+}
+
+std::string Join(const std::vector<int64_t>& ids) {
+  std::string out;
+  for (auto id : ids) out += (out.empty() ? "" : ",") + std::to_string(id);
+  return "[" + out + "]";
+}
+
+std::string Join(const std::vector<std::string>& ids) {
+  std::string out;
+  for (const auto& id : ids) out += (out.empty() ? "" : ",") + id;
+  return "[" + out + "]";
+}
+
+int StatusFor(StoreError error) {
+  switch (error) {
+    case StoreError::NotFound: return 404;
+    case StoreError::DuplicateUsername:
+    case StoreError::LastAdmin: return 409;
+    case StoreError::Database:
+    case StoreError::Crypto: return 503;
+    default: return 400;
+  }
+}
+
+int StatusFor(LibraryError error) {
+  switch (error) {
+    case LibraryError::NotFound:
+    case LibraryError::NotEnrolled:
+    case LibraryError::UnknownDevice: return 404;
+    case LibraryError::AlreadyEnrolled:
+    case LibraryError::DuplicateName: return 409;
+    case LibraryError::Database: return 503;
+    default: return 400;
+  }
+}
+}  // namespace
+
+PortalResponse Portal::Admin(const PortalRequest& request, const Current& current,
+                             const std::string& path, const json& body) {
+  if (current.technician.role != Role::Admin) {
+    LOG_WARN("VendiDesk admin: [{}] (not an admin) tried {} from {}", current.technician.username,
+             path, request.source);
+    return Error(403, "admin_only");
+  }
+  const std::string rest = path.substr(std::string("/api/portal/admin/").size());
+  if (request.method == "GET") {
+    if (rest == "overview") return AdminOverview();
+    if (rest == "audit") return AdminAudit(request);
+    return Error(404, "not_found");
+  }
+  const auto slash = rest.find('/');
+  if (slash == std::string::npos) return Error(404, "not_found");
+  const std::string area = rest.substr(0, slash), action = rest.substr(slash + 1);
+  if (area == "technicians") return AdminTechnicians(request, current, action, body);
+  if (area == "groups") return AdminGroups(request, current, action, body);
+  if (area == "devices") return AdminDevices(request, current, action, body);
+  return Error(404, "not_found");
+}
+
+PortalResponse Portal::AdminOverview() {
+  json technicians = json::array();
+  for (const auto& t : technicians_.List()) {
+    technicians.push_back({{"id", t.id},
+                           {"username", t.username},
+                           {"display_name", t.display_name},
+                           {"role", RoleText(t.role)},
+                           {"disabled", t.disabled},
+                           {"totp_enabled", t.totp_enabled},
+                           {"must_change_password", t.must_change_password},
+                           {"last_login_at", t.last_login_at},
+                           {"group_ids", library_.GroupsOfTechnician(t.id)}});
+  }
+  json groups = json::array();
+  for (const auto& g : library_.ListGroups()) {
+    groups.push_back({{"id", g.id},
+                      {"name", g.name},
+                      {"description", g.description},
+                      {"technician_ids", g.technician_ids},
+                      {"device_ids", g.device_ids}});
+  }
+  json devices = json::array();
+  for (const auto& d : library_.ListDevices()) devices.push_back(DeviceJson(d, true));
+  json waiting = json::array();
+  for (const auto& d : library_.OnlineUnenrolled())
+    waiting.push_back({{"device_id", d.device_id},
+                       {"platform", d.client_platform},
+                       {"version", d.client_version},
+                       {"last_seen", d.presence_updated_at}});
+  return Json(200, {{"technicians", technicians},
+                    {"groups", groups},
+                    {"devices", devices},
+                    {"online_not_enrolled", waiting}});
+}
+
+PortalResponse Portal::AdminAudit(const PortalRequest& request) {
+  int64_t before = 0;
+  const auto query = request.resource.find("?before=");
+  if (query != std::string::npos) {
+    const std::string value = request.resource.substr(query + 8);
+    if (value.empty() || value.size() > 18 || value.find_first_not_of("0123456789") != std::string::npos)
+      return Error(400, "bad_request");
+    before = std::stoll(value);
+  }
+  json entries = json::array();
+  for (const auto& e : library_.ListAudit(200, before))
+    entries.push_back({{"id", e.id}, {"at", e.at}, {"actor", e.actor}, {"action", e.action},
+                       {"target", e.target}, {"detail", e.detail}, {"source", e.source}});
+  return Json(200, {{"entries", entries}});
+}
+
+PortalResponse Portal::AdminTechnicians(const PortalRequest& request, const Current& current,
+                                        const std::string& action, const json& body) {
+  const auto& actor = current.technician.username;
+  if (action == "create") {
+    const auto username = Text(body, "username", 128);
+    const auto display = Text(body, "display_name", 400);
+    const auto role = Text(body, "role", 20);
+    const auto password = Text(body, "password", TechnicianStore::kMaxPasswordBytes);
+    std::optional<std::vector<int64_t>> groups;
+    if (!username || !display || !role || !password || (*role != "admin" && *role != "technician") ||
+        !Ids(body, "group_ids", groups))
+      return Error(400, "bad_request");
+    const auto created = technicians_.Create(*username, *display, *password,
+                                             *role == "admin" ? Role::Admin : Role::Technician);
+    if (created.error != StoreError::None) return Error(StatusFor(created.error), StoreErrorCode(created.error));
+    if (groups) {
+      const auto error = library_.SetTechnicianGroups(created.technician->id, *groups);
+      if (error != LibraryError::None) return Error(StatusFor(error), LibraryErrorCode(error));
+    }
+    library_.Audit(actor, "create_account", created.technician->username,
+                   "role=" + *role + " groups=" + Join(groups.value_or(std::vector<int64_t>{})),
+                   request.source);
+    return Json(200, {{"id", created.technician->id}});
+  }
+
+  const auto id = Id(body, "id");
+  if (!id) return Error(400, "bad_request");
+  const auto target = technicians_.Find(*id);
+  if (!target) return Error(404, "not_found");
+
+  if (action == "update") {
+    std::optional<std::vector<int64_t>> groups;
+    if (!Ids(body, "group_ids", groups)) return Error(400, "bad_request");
+    const auto display = Text(body, "display_name", 400, false);
+    const auto role = Text(body, "role", 20, false);
+    if (!display || !role || (!role->empty() && *role != "admin" && *role != "technician"))
+      return Error(400, "bad_request");
+    const auto disabled = body.find("disabled");
+    if (disabled != body.end() && !disabled->is_boolean()) return Error(400, "bad_request");
+    const bool changes_role = !role->empty() && (*role == "admin") != (target->role == Role::Admin);
+    const bool changes_disabled = disabled != body.end() && disabled->get<bool>() != target->disabled;
+    // Admins cannot lock themselves out by accident; another admin must do it.
+    if (*id == current.technician.id && (changes_role || changes_disabled))
+      return Error(409, "own_account");
+
+    std::string detail;
+    if (!display->empty() && *display != target->display_name) {
+      const auto error = technicians_.SetDisplayName(*id, *display);
+      if (error != StoreError::None) return Error(StatusFor(error), StoreErrorCode(error));
+      detail += "display_name ";
+    }
+    if (changes_role) {
+      const auto error = technicians_.SetRole(*id, *role == "admin" ? Role::Admin : Role::Technician);
+      if (error != StoreError::None) return Error(StatusFor(error), StoreErrorCode(error));
+      detail += "role=" + *role + " ";
+    }
+    if (changes_disabled) {
+      const auto error = technicians_.SetDisabled(*id, disabled->get<bool>());
+      if (error != StoreError::None) return Error(StatusFor(error), StoreErrorCode(error));
+      detail += disabled->get<bool>() ? "disabled " : "enabled ";
+    }
+    if (groups) {
+      const auto error = library_.SetTechnicianGroups(*id, *groups);
+      if (error != LibraryError::None) return Error(StatusFor(error), LibraryErrorCode(error));
+      detail += "groups=" + Join(*groups);
+    }
+    library_.Audit(actor, "update_account", target->username, detail, request.source);
+    return Json(200, {{"ok", true}});
+  }
+  if (action == "reset-password") {
+    if (*id == current.technician.id) return Error(409, "own_account");
+    const auto password = Text(body, "password", TechnicianStore::kMaxPasswordBytes);
+    if (!password) return Error(400, "bad_request");
+    const auto error = technicians_.ResetPassword(*id, *password);
+    if (error != StoreError::None) return Error(StatusFor(error), StoreErrorCode(error));
+    library_.Audit(actor, "reset_password", target->username, "", request.source);
+    return Json(200, {{"ok", true}});
+  }
+  if (action == "reset-2fa") {
+    if (*id == current.technician.id) return Error(409, "own_account");
+    const auto error = technicians_.ClearTotp(*id);
+    if (error != StoreError::None) return Error(StatusFor(error), StoreErrorCode(error));
+    library_.Audit(actor, "reset_two_step", target->username, "", request.source);
+    return Json(200, {{"ok", true}});
+  }
+  return Error(404, "not_found");
+}
+
+PortalResponse Portal::AdminGroups(const PortalRequest& request, const Current& current,
+                                   const std::string& action, const json& body) {
+  const auto& actor = current.technician.username;
+  if (action == "create") {
+    const auto name = Text(body, "name", 400);
+    const auto description = Text(body, "description", 4000, false);
+    if (!name || !description) return Error(400, "bad_request");
+    int64_t id = 0;
+    const auto error = library_.CreateGroup(*name, *description, &id);
+    if (error != LibraryError::None) return Error(StatusFor(error), LibraryErrorCode(error));
+    library_.Audit(actor, "create_group", *name, "", request.source);
+    return Json(200, {{"id", id}});
+  }
+  const auto id = Id(body, "id");
+  if (!id) return Error(400, "bad_request");
+  const auto group = library_.FindGroup(*id);
+  if (!group) return Error(404, "not_found");
+  if (action == "update") {
+    const auto name = Text(body, "name", 400, false);
+    const auto description = Text(body, "description", 4000, false);
+    std::optional<std::vector<int64_t>> members;
+    std::optional<std::vector<std::string>> devices;
+    if (!name || !description || !Ids(body, "technician_ids", members) ||
+        !DeviceIds(body, "device_ids", devices))
+      return Error(400, "bad_request");
+    std::string detail;
+    if (!name->empty() || body.contains("description")) {
+      const auto error = library_.UpdateGroup(*id, name->empty() ? group->name : *name,
+                                              body.contains("description") ? *description : group->description);
+      if (error != LibraryError::None) return Error(StatusFor(error), LibraryErrorCode(error));
+      if (!name->empty() && *name != group->name) detail += "renamed to " + *name + " ";
+    }
+    if (members) {
+      const auto error = library_.SetGroupMembers(*id, *members);
+      if (error != LibraryError::None) return Error(StatusFor(error), LibraryErrorCode(error));
+      detail += "technicians=" + Join(*members) + " ";
+    }
+    if (devices) {
+      const auto error = library_.SetGroupDevices(*id, *devices);
+      if (error != LibraryError::None) return Error(StatusFor(error), LibraryErrorCode(error));
+      detail += "devices=" + Join(*devices);
+    }
+    library_.Audit(actor, "update_group", group->name, detail, request.source);
+    return Json(200, {{"ok", true}});
+  }
+  if (action == "delete") {
+    const auto error = library_.DeleteGroup(*id);
+    if (error != LibraryError::None) return Error(StatusFor(error), LibraryErrorCode(error));
+    library_.Audit(actor, "delete_group", group->name, "", request.source);
+    return Json(200, {{"ok", true}});
+  }
+  return Error(404, "not_found");
+}
+
+PortalResponse Portal::AdminDevices(const PortalRequest& request, const Current& current,
+                                    const std::string& action, const json& body) {
+  const auto& actor = current.technician.username;
+  const auto device_id = Text(body, "device_id", 16);
+  if (!device_id || !LibraryStore::ValidDeviceId(*device_id)) return Error(400, "invalid_device_id");
+  std::optional<std::vector<int64_t>> technicians, groups;
+  if (!Ids(body, "technician_ids", technicians) || !Ids(body, "group_ids", groups))
+    return Error(400, "bad_request");
+
+  auto set_access = [&](const DeviceRecord& before) -> LibraryError {
+    if (!technicians && !groups) return LibraryError::None;
+    return library_.SetDeviceAccess(*device_id, technicians.value_or(before.technician_ids),
+                                    groups.value_or(before.group_ids));
+  };
+  auto access_detail = [&]() {
+    std::string detail;
+    if (technicians) detail += " technicians=" + Join(*technicians);
+    if (groups) detail += " groups=" + Join(*groups);
+    return detail;
+  };
+
+  if (action == "enrol") {
+    const auto name = Text(body, "name", 400);
+    const auto notes = Text(body, "notes", 4000, false);
+    if (!name || !notes) return Error(400, "bad_request");
+    auto error = library_.EnrolDevice(*device_id, *name, *notes, "admin:" + actor);
+    if (error != LibraryError::None) return Error(StatusFor(error), LibraryErrorCode(error));
+    error = set_access(DeviceRecord{});
+    if (error != LibraryError::None) return Error(StatusFor(error), LibraryErrorCode(error));
+    library_.Audit(actor, "enrol_device", *device_id, "name=" + *name + access_detail(), request.source);
+    return Json(200, {{"ok", true}});
+  }
+  const auto device = library_.FindDevice(*device_id);
+  if (!device) return Error(404, "not_enrolled");
+  if (action == "update") {
+    const auto name = Text(body, "name", 400, false);
+    const auto notes = Text(body, "notes", 4000, false);
+    if (!name || !notes) return Error(400, "bad_request");
+    std::string detail;
+    if (!name->empty() || body.contains("notes")) {
+      const auto error = library_.UpdateDevice(*device_id, name->empty() ? device->name : *name,
+                                               body.contains("notes") ? *notes : device->notes);
+      if (error != LibraryError::None) return Error(StatusFor(error), LibraryErrorCode(error));
+      if (!name->empty() && *name != device->name) detail += "name=" + *name;
+    }
+    const auto error = set_access(*device);
+    if (error != LibraryError::None) return Error(StatusFor(error), LibraryErrorCode(error));
+    library_.Audit(actor, "update_device", *device_id, detail + access_detail(), request.source);
+    return Json(200, {{"ok", true}});
+  }
+  if (action == "remove") {
+    const auto error = library_.RemoveDevice(*device_id);
+    if (error != LibraryError::None) return Error(StatusFor(error), LibraryErrorCode(error));
+    library_.Audit(actor, "remove_device", *device_id, "name=" + device->name, request.source);
+    return Json(200, {{"ok", true}});
+  }
+  return Error(404, "not_found");
+}
+
+}  // namespace vendidesk

@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "bounded_executor.h"
+#include "library_store.h"
 #include "portal.h"
 #include "session_store.h"
 #include "technician_store.h"
@@ -49,6 +50,7 @@ class ServerHooks {
  private:
   std::unique_ptr<TechnicianStore> technicians_;
   std::unique_ptr<SessionStore> sessions_;
+  std::unique_ptr<LibraryStore> library_;
   std::unique_ptr<Portal> portal_;
   std::vector<std::string> trusted_proxies_;
   std::unique_ptr<BoundedExecutor> worker_;  // declared last: stops first

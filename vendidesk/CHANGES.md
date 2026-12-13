@@ -79,3 +79,22 @@ uses it yet, so the running server behaves exactly as before.
   image: emergency account tool run with `docker exec` (list, create,
   reset-password, reset-2fa, disable, enable). Passwords are read from
   standard input, never from the command line.
+
+## 2026-12-14 – Device library and admin pages (VendiDesk Phase 4, step 3)
+
+- `src/vendidesk/library_store.{h,cpp}`: the device library in new tables
+  (`vd_devices`, `vd_groups`, `vd_group_members`, `vd_group_devices`,
+  `vd_device_technicians`) and the admin history (`vd_audit`). Only devices
+  that have registered with this server can be enrolled. The access rule: an
+  enabled technician may reach an enrolled device assigned to them directly
+  or to one of their groups. Online status, platform and version are read
+  from the upstream `device_presence` table (read only).
+- `src/vendidesk/portal_admin.cpp` and `portal.{h,cpp}`: `/api/portal/devices`
+  (a technician's own devices) and the admin API under
+  `/api/portal/admin/` (accounts, groups, devices, history), for admin
+  accounts only; the role is checked on every request. Admins cannot disable
+  or demote their own account. Every change is recorded with the admin's
+  user name and address. `/api/portal/check-admin` lets nginx admit only
+  admins to the admin pages and the original server console.
+- `tests/vendidesk_library_test.cpp`: the access rule (direct, via group,
+  removed, disabled, deleted group, removed device) and the admin API.

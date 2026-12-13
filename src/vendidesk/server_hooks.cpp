@@ -43,7 +43,8 @@ ServerHooks::ServerHooks(const std::string& db_path,
                          std::function<void(std::exception_ptr)> on_error) {
   technicians_ = std::make_unique<TechnicianStore>(db_path);
   sessions_ = std::make_unique<SessionStore>(db_path, TechnicianStore::SystemNow);
-  portal_ = std::make_unique<Portal>(*technicians_, *sessions_);
+  library_ = std::make_unique<LibraryStore>(db_path, TechnicianStore::SystemNow);
+  portal_ = std::make_unique<Portal>(*technicians_, *sessions_, *library_);
 
   const auto admin = technicians_->EnsureBootstrapAdmin(Env("ADMIN_USERNAME"),
                                                         Env("ADMIN_PASSWORD"));

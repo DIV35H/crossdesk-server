@@ -110,7 +110,8 @@ int main() {
   {
     TechnicianStore technicians(path.string(), [&] { return wall; }, [&] { return steady; });
     SessionStore sessions(path.string(), [&] { return wall; });
-    Portal portal(technicians, sessions, [&] { return wall; }, [&] { return steady; });
+    LibraryStore library(path.string(), [&] { return wall; });
+    Portal portal(technicians, sessions, library, [&] { return wall; }, [&] { return steady; });
     const auto alice = technicians.Create("alice", "Alice", "first temporary pass", Role::Technician);
 
     Browser browser{portal};

@@ -13,6 +13,15 @@
  *   GET  /api/portal/session            who is signed in, and at which stage
  *   GET  /api/portal/check              204 if fully signed in (used by nginx)
  *   POST /api/portal/logout
+ *   GET  /api/portal/devices            the signed-in technician's devices
+ *
+ * Admin accounts only (see portal_admin.cpp):
+ *   GET  /api/portal/admin/overview     technicians, groups, devices
+ *   GET  /api/portal/admin/audit        admin audit trail (?before=<id>)
+ *   POST /api/portal/admin/technicians/{create,update,reset-password,reset-2fa}
+ *   POST /api/portal/admin/groups/{create,update,delete}
+ *   POST /api/portal/admin/devices/{enrol,update,remove}
+ *   GET  /api/portal/check-admin        204 if signed in as an admin (used by nginx)
  *
  * Every POST except login needs the session's anti-forgery token in the
  * X-VendiDesk-CSRF header, and every POST must be JSON.
@@ -31,6 +40,7 @@
 #include <vector>
 
 #include "device_auth_limiter.h"
+#include "library_store.h"
 #include "session_store.h"
 #include "technician_store.h"
 
@@ -59,7 +69,7 @@ class Portal {
   static constexpr const char* kCookieName = "vd_portal";
   static constexpr const char* kIssuer = "VendiDesk";
 
-  Portal(TechnicianStore& technicians, SessionStore& sessions,
+  Portal(TechnicianStore& technicians, SessionStore& sessions, LibraryStore& library,
          std::function<int64_t()> now = TechnicianStore::SystemNow,
          DeviceAuthLimiter::Now limiter_now = DeviceAuthLimiter::Clock::now);
 
@@ -86,6 +96,20 @@ class Portal {
                             const nlohmann::json& body);
   PortalResponse SessionInfo(const Current& current);
   PortalResponse Logout(const PortalRequest& request);
+  PortalResponse MyDevices(const Current& current);
+
+  // Admin pages (portal_admin.cpp)
+  PortalResponse Admin(const PortalRequest& request, const Current& current,
+                       const std::string& path, const nlohmann::json& body);
+  PortalResponse AdminOverview();
+  PortalResponse AdminAudit(const PortalRequest& request);
+  PortalResponse AdminTechnicians(const PortalRequest& request, const Current& current,
+                                  const std::string& action, const nlohmann::json& body);
+  PortalResponse AdminGroups(const PortalRequest& request, const Current& current,
+                             const std::string& action, const nlohmann::json& body);
+  PortalResponse AdminDevices(const PortalRequest& request, const Current& current,
+                              const std::string& action, const nlohmann::json& body);
+  static nlohmann::json DeviceJson(const DeviceRecord& device, bool admin);
 
   // Issues the session cookie and reports the next stage to the page.
   PortalResponse Started(const NewSession& created, const Technician& technician);
@@ -97,6 +121,7 @@ class Portal {
 
   TechnicianStore& technicians_;
   SessionStore& sessions_;
+  LibraryStore& library_;
   std::function<int64_t()> now_;
   DeviceAuthLimiter setup_limiter_;  // wrong codes while setting up two-step sign-in
   int64_t next_prune_ = 0;

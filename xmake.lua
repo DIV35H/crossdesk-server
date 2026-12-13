@@ -165,6 +165,12 @@ target("vendidesk_admin")
     add_deps("vendidesk")
     add_files("src/vendidesk/admin_cli.cpp")
 
+target("vendidesk_library_test")
+    set_kind("binary")
+    set_default(false)
+    add_deps("vendidesk")
+    add_files("tests/vendidesk_library_test.cpp")
+
 target("vendidesk_portal_test")
     set_kind("binary")
     set_default(false)
