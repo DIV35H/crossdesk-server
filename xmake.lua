@@ -152,3 +152,16 @@ target("admin_controller_test")
     add_deps("admin", "transmission", "device_db_manager", "presence")
     add_files("tests/admin_controller_test.cpp")
     add_includedirs("src", "src/admin", "src/device_db_manager", "src/log")
+
+-- VendiDesk additions (Phase 4): kept in src/vendidesk so upstream files stay untouched.
+target("vendidesk")
+    set_kind("object")
+    add_deps("log", "device_db_manager", "negotiation")
+    add_files("src/vendidesk/*.cpp")
+    add_includedirs("src/vendidesk", "src", "src/device_db_manager", "src/log", {public = true})
+
+target("vendidesk_technician_store_test")
+    set_kind("binary")
+    set_default(false)
+    add_deps("vendidesk")
+    add_files("tests/vendidesk_technician_store_test.cpp")

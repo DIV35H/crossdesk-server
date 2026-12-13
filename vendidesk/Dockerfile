@@ -28,12 +28,13 @@ COPY tests ./tests
 ARG VERSION=dev
 # xmake.lua takes the version from these two variables when they are set.
 ENV GITHUB_REF_TYPE=tag GITHUB_REF_NAME=${VERSION}
-RUN xmake f -m release --root -y && xmake b --root -y crossdesk_server
+RUN xmake f -m release --root -y && xmake b --root -y crossdesk_server && xmake b --root -y vendidesk
 ARG RUN_TESTS=1
 RUN if [ "$RUN_TESTS" = 1 ]; then set -e; \
       for t in presence_manager_test device_retention_test transmission_manager_test \
                signal_negotiation_test credential_queue_test turn_credentials_test \
-               admin_auth_test admin_controller_test; do \
+               admin_auth_test admin_controller_test \
+               vendidesk_technician_store_test; do \
         echo "=== $t"; xmake b --root -y "$t" >/dev/null; xmake r --root "$t"; \
       done; \
     fi
