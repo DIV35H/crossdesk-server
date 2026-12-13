@@ -33,6 +33,7 @@ struct Technician {
   Role role = Role::Technician;
   bool must_change_password = true;
   bool disabled = false;
+  bool totp_enabled = false;  // two-step sign-in is set up
   // Increases whenever the password, role or disabled state changes. Sessions
   // remember the value they were created with and stop working when it moves.
   int64_t auth_epoch = 1;
@@ -111,6 +112,16 @@ class TechnicianStore {
   StoreError SetRole(int64_t id, Role role);
   StoreError SetDisplayName(int64_t id, const std::string& display_name);
 
+  // Two-step sign-in. EnableTotp stores the secret the technician has just
+  // proved with a code from their app (`step` is the time step that code used,
+  // so it cannot be used again). ClearTotp is the admin "reset two-step
+  // sign-in" action; it also ends the account's sessions.
+  StoreError EnableTotp(int64_t id, const std::string& base32_secret, int64_t step);
+  StoreError ClearTotp(int64_t id);
+  // Checks a 6-digit code. Each code works once. Wrong codes are limited like
+  // passwords (5 per address and account, 10 per account, then a cool-down).
+  AuthResult VerifyTotp(int64_t id, const std::string& code, const std::string& source);
+
   std::optional<Technician> Find(int64_t id);
   std::optional<Technician> FindByUsername(const std::string& username);
   std::vector<Technician> List();
@@ -129,6 +140,8 @@ class TechnicianStore {
   struct Record {
     Technician technician;
     std::string salt, hash;
+    std::string totp_secret;
+    int64_t totp_last_step = -1;
   };
   std::optional<Record> Load(const char* where, int64_t id, const std::string& username);
   bool AdminWouldRemain(int64_t changing_id, bool disabled, Role role);
@@ -143,6 +156,7 @@ class TechnicianStore {
   WallClock now_;
   DeviceAuthLimiter source_limiter_;   // address, and address + account
   DeviceAuthLimiter account_limiter_;  // account alone, from any address
+  DeviceAuthLimiter totp_limiter_;     // wrong two-step codes
 };
 
 }  // namespace vendidesk

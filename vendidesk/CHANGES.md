@@ -49,3 +49,33 @@ uses it yet, so the running server behaves exactly as before.
   can become the first admin account (it must change its password).
 - `tests/vendidesk_technician_store_test.cpp`, built and run by
   `vendidesk/Dockerfile` with the upstream tests.
+
+## 2026-12-13 – Technician portal sign-in (VendiDesk Phase 4, step 2)
+
+- `src/vendidesk/portal.{h,cpp}`: the portal's JSON API under `/api/portal/`
+  (sign in, change password, set up and enter two-step codes, session,
+  check, sign out). Every POST must be JSON and, after sign-in, carry the
+  session's anti-forgery token in `X-VendiDesk-CSRF`.
+- `src/vendidesk/session_store.{h,cpp}`: sign-in sessions in a new table
+  `vd_sessions`. The browser holds a random 256-bit token in an HttpOnly,
+  Secure, SameSite=Strict cookie (`vd_portal`); the database holds only its
+  SHA-256 digest. A new token is issued at every stage. Sessions end after
+  8 hours without activity and always after 24 hours; unfinished sign-ins
+  after 10 minutes. Disabling an account, or changing its password, role or
+  two-step setup, ends its sessions at once.
+- `src/vendidesk/totp.{h,cpp}`: two-step sign-in codes (RFC 6238, the codes
+  shown by authenticator apps). Required for every account. Each code works
+  once; wrong codes are limited like passwords.
+- `src/vendidesk/server_hooks.{h,cpp}`: everything above behind one object.
+  `signal_server.{h,cpp}` gain a few marked lines that pass `/api/portal/`
+  requests to it on its own worker thread. On start the server creates the
+  first admin account from `ADMIN_USERNAME`/`ADMIN_PASSWORD` if none exists.
+- New setting `VENDIDESK_TRUSTED_PROXIES` (`compose.yaml`, `.env.example`):
+  only requests from these addresses may state the visitor's address in
+  `X-VendiDesk-Client-IP`, so lock-outs work per visitor behind nginx.
+- `tests/vendidesk_portal_test.cpp`: the whole sign-in journey, session
+  limits, and the RFC 6238 published test values.
+- `src/vendidesk/admin_cli.cpp` -> `/crossdesk-server/vendidesk-admin` in the
+  image: emergency account tool run with `docker exec` (list, create,
+  reset-password, reset-2fa, disable, enable). Passwords are read from
+  standard input, never from the command line.

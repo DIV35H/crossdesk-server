@@ -42,6 +42,8 @@ services:
       CROSSDESK_ICE_SERVERS: "${CROSSDESK_ICE_SERVERS:-}"
       ADMIN_USERNAME: "${ADMIN_USERNAME:-}"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      # VendiDesk: address(es) of our own nginx, allowed to state the visitor's address.
+      VENDIDESK_TRUSTED_PROXIES: "${VENDIDESK_TRUSTED_PROXIES:-}"
     volumes:
       - "${CROSSDESK_DATA_DIR:-/var/lib/crossdesk}:/var/lib/crossdesk"
       - "${CROSSDESK_LOG_DIR:-/var/log/crossdesk}:/var/log/crossdesk"

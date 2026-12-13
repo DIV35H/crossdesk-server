@@ -28,17 +28,18 @@ COPY tests ./tests
 ARG VERSION=dev
 # xmake.lua takes the version from these two variables when they are set.
 ENV GITHUB_REF_TYPE=tag GITHUB_REF_NAME=${VERSION}
-RUN xmake f -m release --root -y && xmake b --root -y crossdesk_server && xmake b --root -y vendidesk
+RUN xmake f -m release --root -y && xmake b --root -y crossdesk_server && xmake b --root -y vendidesk_admin
 ARG RUN_TESTS=1
 RUN if [ "$RUN_TESTS" = 1 ]; then set -e; \
       for t in presence_manager_test device_retention_test transmission_manager_test \
                signal_negotiation_test credential_queue_test turn_credentials_test \
                admin_auth_test admin_controller_test \
-               vendidesk_technician_store_test; do \
+               vendidesk_technician_store_test vendidesk_portal_test; do \
         echo "=== $t"; xmake b --root -y "$t" >/dev/null; xmake r --root "$t"; \
       done; \
     fi
-RUN mkdir -p /out && cp "$(find build -type f -path '*/release/crossdesk_server' | head -n 1)" /out/crossdesk_server
+RUN mkdir -p /out && cp "$(find build -type f -path '*/release/crossdesk_server' | head -n 1)" /out/crossdesk_server && \
+    cp "$(find build -type f -path '*/release/vendidesk_admin' | head -n 1)" /out/vendidesk-admin
 
 FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
@@ -49,6 +50,7 @@ RUN apt-get update && \
 COPY --chmod=755 docker/start.sh /start.sh
 COPY --chmod=755 docker/generate_certs.sh /docker/generate_certs.sh
 COPY --from=build --chmod=755 /out/crossdesk_server /crossdesk-server/crossdesk_server
+COPY --from=build --chmod=755 /out/vendidesk-admin /crossdesk-server/vendidesk-admin
 COPY src/admin/web /crossdesk-server/admin
 COPY LICENSE vendidesk/NOTICE.md /crossdesk-server/
 ENTRYPOINT ["/start.sh"]

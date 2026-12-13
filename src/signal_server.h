@@ -33,6 +33,7 @@
 #include "session_recovery.h"
 #include "credential_queue.h"
 #include "signal_negotiation.h"
+#include "server_hooks.h"  // VendiDesk
 
 using nlohmann::json;
 
@@ -301,6 +302,8 @@ class SignalServer {
   std::unique_ptr<DeviceDBManager> public_stats_db_;
   std::unique_ptr<AdminController> public_stats_controller_;
   std::unique_ptr<BoundedExecutor> public_stats_worker_;
+  // VendiDesk additions (technician portal). Declared last so it is destroyed first.
+  std::unique_ptr<vendidesk::ServerHooks> vendidesk_;
 };
 
 #endif

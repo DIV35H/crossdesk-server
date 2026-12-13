@@ -292,6 +292,7 @@ SignalServer::SignalServer(uint16_t port, std::string certs_dir,
           max_connections_ + credential_worker_count_ + 4, on_error,
           admin_listener_ ? kAdminConnections : 0);
   admin_worker_ = std::make_unique<BoundedExecutor>(32, 0, on_error);
+  vendidesk_ = std::make_unique<vendidesk::ServerHooks>(db_path, on_error);  // VendiDesk
   if (admin_listener_) {
     public_stats_db_ = std::make_unique<DeviceDBManager>(
         db_path, DeviceDBManager::OpenMode::ReadOnly, routes);
@@ -316,6 +317,7 @@ SignalServer::SignalServer(uint16_t port, std::string certs_dir,
 SignalServer::~SignalServer() {
   stopping_ = true;
   StopAdminListener();
+  if (vendidesk_) vendidesk_->Stop();  // VendiDesk
   // Join before any manager or endpoint is destroyed. Worker completions only
   // post back to the still-owned io_service; no worker accesses a connection.
   if (public_stats_worker_) public_stats_worker_->Stop();
@@ -1089,6 +1091,29 @@ void SignalServer::OnHttp(websocketpp::connection_hdl hdl) {
   if (it == connections_.end()) return;
   CompleteHandshake(it->second, true);
   const auto resource = con->get_resource();
+  if (vendidesk_ && vendidesk::ServerHooks::IsHttpRoute(resource)) {  // VendiDesk portal
+    auto state = it->second;
+    vendidesk::PortalRequest request{
+        con->get_request().get_method(), resource, con->get_request_body(),
+        con->get_request_header("Cookie"), con->get_request_header("X-VendiDesk-CSRF"),
+        con->get_request_header("Content-Type"), con->get_request_header("User-Agent"),
+        vendidesk_->ClientAddress(state->source_address,
+                                  con->get_request_header("X-VendiDesk-Client-IP"))};
+    con->defer_http_response();
+    state->pending_http = con;
+    state->accepted = Clock::now();
+    if (!vendidesk_->SubmitHttp(
+            std::move(request), [state] { return state->alive.load(); },
+            [this, hdl](vendidesk::PortalResponse response) {
+              server_.get_io_service().post([this, hdl, response = std::move(response)]() mutable {
+                CompleteHttp(hdl, {response.status, std::move(response.content_type),
+                                   std::move(response.headers), std::move(response.body)});
+              });
+            })) {
+      CompleteHttp(hdl, {503, "application/json", {{"Retry-After", "1"}}, "{\"error\":\"busy\"}"});
+    }
+    return;
+  }
   const bool admin = AdminController::IsAdminRoute(resource);
   if ((admin && admin_listener_) ||
       (!admin && resource != "/stats" && resource != "/api/stats")) {

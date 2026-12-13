@@ -11,7 +11,9 @@
 #include <utility>
 
 #include "device_password.h"
+#include "totp.h"
 #include "log.h"
+#include "sqlite_util.h"
 
 namespace vendidesk {
 namespace {
@@ -30,43 +32,20 @@ constexpr const char* kSchema =
     " auth_epoch INTEGER NOT NULL DEFAULT 1,"
     " created_at INTEGER NOT NULL,"
     " updated_at INTEGER NOT NULL,"
-    " last_login_at INTEGER NOT NULL DEFAULT 0);";
+    " last_login_at INTEGER NOT NULL DEFAULT 0,"
+    " totp_secret TEXT NOT NULL DEFAULT '',"
+    " totp_last_step INTEGER NOT NULL DEFAULT -1);";
 
 constexpr const char* kColumns =
     "SELECT id, username, display_name, role, must_change_password, disabled,"
     " auth_epoch, created_at, updated_at, last_login_at, password_salt,"
-    " password_hash FROM vd_technicians ";
+    " password_hash, totp_secret, totp_last_step FROM vd_technicians ";
 
 // Accounts that do not exist share one lock-out bucket, so guessing many
 // made-up names cannot fill the lock-out table.
 constexpr const char* kUnknownAccount = "\x01unknown-account";
 
 const char* RoleText(Role role) { return role == Role::Admin ? "admin" : "technician"; }
-
-class Statement {
- public:
-  Statement(sqlite3* db, const char* sql) {
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt_, nullptr) != SQLITE_OK) {
-      LOG_ERROR("VendiDesk technician store: cannot prepare statement: {}",
-                sqlite3_errmsg(db));
-      stmt_ = nullptr;
-    }
-  }
-  ~Statement() { sqlite3_finalize(stmt_); }
-  Statement(const Statement&) = delete;
-  Statement& operator=(const Statement&) = delete;
-  explicit operator bool() const { return stmt_ != nullptr; }
-  sqlite3_stmt* get() const { return stmt_; }
-  void Bind(int index, int64_t value) { sqlite3_bind_int64(stmt_, index, value); }
-  void Bind(int index, const std::string& value) {
-    sqlite3_bind_text(stmt_, index, value.data(), static_cast<int>(value.size()),
-                      SQLITE_TRANSIENT);
-  }
-  int Step() { return sqlite3_step(stmt_); }
-
- private:
-  sqlite3_stmt* stmt_ = nullptr;
-};
 
 std::string Text(sqlite3_stmt* stmt, int column) {
   const auto* text = sqlite3_column_text(stmt, column);
@@ -116,26 +95,11 @@ TechnicianStore::TechnicianStore(const std::string& db_path, WallClock now,
       source_limiter_(limiter_now, kSourceFailures, kSourceAccountFailures,
                       DeviceAuthLimiter::Policy::Exponential),
       account_limiter_(limiter_now, kAccountFailures, kAccountFailures,
-                       DeviceAuthLimiter::Policy::Exponential) {
+                       DeviceAuthLimiter::Policy::Exponential),
+      // 10 wrong codes per account, 5 per address and account.
+      totp_limiter_(limiter_now, 10, 5, DeviceAuthLimiter::Policy::Exponential) {
   DevicePassword::CheckSupport();
-  const int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX;
-  if (sqlite3_open_v2(db_path.c_str(), &db_, flags, nullptr) != SQLITE_OK) {
-    const std::string error = db_ ? sqlite3_errmsg(db_) : "out of memory";
-    sqlite3_close(db_);
-    db_ = nullptr;
-    throw std::runtime_error("Cannot open technician database: " + error);
-  }
-  sqlite3_busy_timeout(db_, 5000);
-  char* error = nullptr;
-  const std::string setup =
-      std::string("PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;") + kSchema;
-  if (sqlite3_exec(db_, setup.c_str(), nullptr, nullptr, &error) != SQLITE_OK) {
-    const std::string message = error ? error : "unknown error";
-    sqlite3_free(error);
-    sqlite3_close(db_);
-    db_ = nullptr;
-    throw std::runtime_error("Cannot create technician tables: " + message);
-  }
+  db_ = OpenDatabase(db_path, kSchema);
 }
 
 TechnicianStore::~TechnicianStore() { sqlite3_close(db_); }
@@ -192,6 +156,9 @@ std::optional<TechnicianStore::Record> TechnicianStore::Load(
   t.last_login_at = sqlite3_column_int64(s, 9);
   record.salt = Text(s, 10);
   record.hash = Text(s, 11);
+  record.totp_secret = Text(s, 12);
+  record.totp_last_step = sqlite3_column_int64(s, 13);
+  t.totp_enabled = !record.totp_secret.empty();
   return record;
 }
 
@@ -421,6 +388,76 @@ StoreError TechnicianStore::SetDisplayName(int64_t id, const std::string& displa
   stmt.Bind(3, id);
   if (stmt.Step() != SQLITE_DONE) return StoreError::Database;
   return sqlite3_changes(db_) ? StoreError::None : StoreError::NotFound;
+}
+
+StoreError TechnicianStore::EnableTotp(int64_t id, const std::string& base32_secret,
+                                       int64_t step) {
+  if (!totp::Base32Decode(base32_secret)) return StoreError::Crypto;
+  std::lock_guard<std::mutex> lock(mutex_);
+  Statement stmt(db_,
+      "UPDATE vd_technicians SET totp_secret=?1, totp_last_step=?2, updated_at=?3"
+      " WHERE id=?4;");
+  if (!stmt) return StoreError::Database;
+  stmt.Bind(1, base32_secret);
+  stmt.Bind(2, step);
+  stmt.Bind(3, now_());
+  stmt.Bind(4, id);
+  if (stmt.Step() != SQLITE_DONE) return StoreError::Database;
+  if (!sqlite3_changes(db_)) return StoreError::NotFound;
+  LOG_INFO("VendiDesk: account id {} set up two-step sign-in", id);
+  return StoreError::None;
+}
+
+StoreError TechnicianStore::ClearTotp(int64_t id) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Statement stmt(db_,
+      "UPDATE vd_technicians SET totp_secret='', totp_last_step=-1,"
+      " auth_epoch=auth_epoch+1, updated_at=?1 WHERE id=?2;");
+  if (!stmt) return StoreError::Database;
+  stmt.Bind(1, now_());
+  stmt.Bind(2, id);
+  if (stmt.Step() != SQLITE_DONE) return StoreError::Database;
+  if (!sqlite3_changes(db_)) return StoreError::NotFound;
+  LOG_INFO("VendiDesk: two-step sign-in reset for account id {}", id);
+  return StoreError::None;
+}
+
+AuthResult TechnicianStore::VerifyTotp(int64_t id, const std::string& code,
+                                       const std::string& source) {
+  std::optional<Record> record;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    record = Load("WHERE id=?1", id, "");
+  }
+  if (!record || record->totp_secret.empty())
+    return {AuthStatus::Invalid, 0, std::nullopt};
+  const std::string account = "totp:" + std::to_string(id);
+  const std::string address = source.empty() ? "unknown" : source;
+  std::optional<int64_t> step;
+  const auto checked = totp_limiter_.Verify(account, address + "\n" + account, [&] {
+    step = totp::Match(record->totp_secret, code, now_());
+    // A code from a step already used is refused (and counts as a failure).
+    return step.has_value() && *step > record->totp_last_step;
+  });
+  if (checked.retry_after > 0) return {AuthStatus::Locked, checked.retry_after, std::nullopt};
+  if (!checked.authenticated) return {AuthStatus::Invalid, 0, std::nullopt};
+  std::lock_guard<std::mutex> lock(mutex_);
+  // Record the step atomically: a second request with the same code loses.
+  Statement stmt(db_,
+      "UPDATE vd_technicians SET totp_last_step=?1 WHERE id=?2 AND totp_last_step<?1"
+      " AND auth_epoch=?3 AND disabled=0;");
+  if (!stmt) return {AuthStatus::Unavailable, 0, std::nullopt};
+  stmt.Bind(1, *step);
+  stmt.Bind(2, id);
+  stmt.Bind(3, record->technician.auth_epoch);
+  if (stmt.Step() != SQLITE_DONE) return {AuthStatus::Unavailable, 0, std::nullopt};
+  if (!sqlite3_changes(db_)) {
+    return {record->technician.disabled ? AuthStatus::Disabled : AuthStatus::Invalid, 0,
+            std::nullopt};
+  }
+  auto fresh = Load("WHERE id=?1", id, "");
+  if (!fresh) return {AuthStatus::Unavailable, 0, std::nullopt};
+  return {AuthStatus::Ok, 0, fresh->technician};
 }
 
 AuthResult TechnicianStore::Authenticate(const std::string& username,
