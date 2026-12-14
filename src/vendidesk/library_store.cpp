@@ -435,6 +435,18 @@ LibraryError LibraryStore::SetGroupMembers(int64_t group_id, const std::vector<i
   return Exec("COMMIT;") ? LibraryError::None : (Exec("ROLLBACK;"), LibraryError::Database);
 }
 
+LibraryError LibraryStore::AddDeviceToGroup(int64_t group_id, const std::string& device_id) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (!GroupsExist({group_id})) return LibraryError::UnknownGroup;
+  Statement stmt(db_,
+      "INSERT OR IGNORE INTO vd_group_devices (group_id, device_id)"
+      " SELECT ?1, device_id FROM vd_devices WHERE device_id=?2;");
+  if (!stmt) return LibraryError::Database;
+  stmt.Bind(1, group_id);
+  stmt.Bind(2, device_id);
+  return stmt.Step() == SQLITE_DONE ? LibraryError::None : LibraryError::Database;
+}
+
 LibraryError LibraryStore::SetGroupDevices(int64_t group_id, const std::vector<std::string>& device_ids) {
   const auto devices = Unique(device_ids);
   if (devices.size() > kMaxListSize) return LibraryError::TooMany;

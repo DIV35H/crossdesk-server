@@ -170,6 +170,14 @@ void SignalNegotiation::AddConnectionIceConfig(
 
 bool SignalNegotiation::SendFailure(websocketpp::connection_hdl hdl, json reply,
                                     const char* diagnostic) {
+  // VendiDesk: a temporary-access attempt carries its log entry number here;
+  // settle the entry and never send the number to the client.
+  const auto attempt = reply.find("vd_attempt");
+  if (attempt != reply.end()) {
+    if (attempt->is_number_integer() && connect_policy_.password_result)
+      connect_policy_.password_result(attempt->get<int64_t>(), false, diagnostic ? diagnostic : "");
+    reply.erase(attempt);
+  }
   if (send_login_failure_ && reply.at("type") == "login") {
     send_login_failure_(hdl, std::move(reply), diagnostic);
   } else {
@@ -668,6 +676,32 @@ bool SignalNegotiation::disconnect_peer(websocketpp::connection_hdl hdl,
   return true;
 }
 
+// VendiDesk: the server ends a guest's session because access was removed.
+// The resume pass is cancelled first, so neither side can quietly resume it.
+bool SignalNegotiation::EndGuestSession(const std::string& transmission_id,
+                                        const std::string& guest_id) {
+  if (transmission_id.empty() || guest_id.empty()) return false;
+  const auto host_id = transmission_manager_->GetHostIdOfTransmission(transmission_id);
+  const auto guest_hdl = transmission_manager_->GetWsHandle(guest_id, transmission_id);
+  const auto host_hdl = host_id.empty() ? websocketpp::connection_hdl{}
+                                        : transmission_manager_->GetWsHandle(host_id);
+  if (recovery_) recovery_->Revoke(transmission_id, guest_id);
+  deliveries_.erase({transmission_id, guest_id});
+  const bool released = transmission_manager_->ReleaseGuestFromTransmission(guest_id, transmission_id);
+  if (!released && !host_id.empty())  // e.g. waiting to resume after a network blip
+    device_db_manager_->EndRemoteControlSession(transmission_id, host_id, guest_id);
+  if (!guest_hdl.expired())
+    send_msg_(guest_hdl, {{"type", "user_leave_transmission"},
+                          {"transmission_id", transmission_id},
+                          {"user_id", host_id}});
+  if (!host_hdl.expired())
+    send_msg_(host_hdl, {{"type", "user_leave_transmission"},
+                         {"transmission_id", transmission_id},
+                         {"user_id", guest_id}});
+  LOG_INFO("VendiDesk: server ended [{}]'s session on [{}]", guest_id, transmission_id);
+  return released;
+}
+
 bool SignalNegotiation::query_user_id_list(websocketpp::connection_hdl hdl,
                                            const json& j,
                                            const std::string& source_address,
@@ -787,8 +821,23 @@ bool SignalNegotiation::join_transmission(websocketpp::connection_hdl hdl,
   const bool vd_ticket = password.rfind("ticket:", 0) == 0;
   if (vd_ticket) password.erase(0, 7);
   const std::string vd_source = client_address.empty() ? source_address : client_address;
+  // Temporary access (step 6): the policy decides and logs password and
+  // invite attempts, naming the technician if this connection is signed in.
+  int64_t vd_attempt = 0;
+  if (!vd_ticket && connect_policy_.begin_password) {
+    const auto attempt = connect_policy_.begin_password(
+        transmission_id, user_id, vd_source, portal_cookie,
+        password.rfind("invite:", 0) == 0 ? "invite" : "password");
+    if (!attempt.allowed) {
+      SetFailure(failure, "AUTHENTICATION_FAILED", "Authentication failed");
+      send_msg_(hdl, failure);
+      return true;
+    }
+    vd_attempt = attempt.log_id;
+  }
   if (vd_ticket ? (!connect_policy_.redeem_ticket || !ValidDeviceCredentials(transmission_id, password))
-                : (connect_policy_.allows_password && !connect_policy_.allows_password(transmission_id))) {
+                : (!connect_policy_.begin_password && connect_policy_.allows_password &&
+                   !connect_policy_.allows_password(transmission_id))) {
     if (connect_policy_.refused)
       connect_policy_.refused(transmission_id, user_id, vd_source,
                               vd_ticket ? "ticket_not_accepted"
@@ -804,9 +853,10 @@ bool SignalNegotiation::join_transmission(websocketpp::connection_hdl hdl,
   // clients use the original transmission_id format.
   const bool temporary = !vd_ticket && password.rfind("invite:", 0) == 0;
   if (temporary) password.erase(0, 7);
+  if (vd_attempt > 0) failure["vd_attempt"] = vd_attempt;  // removed by SendFailure
   auto admit =
       [this, hdl, transmission_id, user_id, request_id, temporary, failure,
-       vd_ticket, vd_ticket_value, vd_source, portal_cookie](const auto& invite) mutable {
+       vd_ticket, vd_ticket_value, vd_source, portal_cookie, vd_attempt](const auto& invite) mutable {
         std::string host_id =
             transmission_manager_->GetHostIdOfTransmission(transmission_id);
         websocketpp::connection_hdl host_hdl =
@@ -817,6 +867,8 @@ bool SignalNegotiation::join_transmission(websocketpp::connection_hdl hdl,
                    transmission_id.c_str());
           if (vd_ticket && connect_policy_.refused)  // VendiDesk; the ticket stays unused
             connect_policy_.refused(transmission_id, user_id, vd_source, "device_offline");
+          if (vd_attempt > 0 && connect_policy_.password_result)  // VendiDesk
+            connect_policy_.password_result(vd_attempt, false, "device_offline");
           json message = {{"type", "user_join_transmission"},
                           {"transmission_id", transmission_id},
                           {"status", "failed"}};
@@ -854,9 +906,11 @@ bool SignalNegotiation::join_transmission(websocketpp::connection_hdl hdl,
         if (!transmission_manager_->BindGuestToTransmission(
                 user_id, transmission_id, hdl, authorize)) {
           SetFailure(failure, "AUTHENTICATION_FAILED", "Authentication failed");
-          send_msg_(hdl, failure);
+          SendFailure(hdl, failure, temporary ? "invite_rejected" : "join_not_authorized");  // VendiDesk: was send_msg_
           return;
         }
+        if (vd_attempt > 0 && connect_policy_.password_result)  // VendiDesk
+          connect_policy_.password_result(vd_attempt, true, "");
 
         // Also confirm an existing legacy routing entry restored at startup;
         // binding that entry does not emit a new session callback.

@@ -8,6 +8,7 @@
  * audit trail with the admin's user name and address.
  */
 
+#include <map>
 #include <string>
 
 #include "log.h"
@@ -64,6 +65,43 @@ bool DeviceIds(const json& body, const char* name, std::optional<std::vector<std
   return true;
 }
 
+// Query string of a GET request: name -> value. Values may only use a small,
+// safe character set (no decoding needed); anything else makes the request
+// invalid.
+std::optional<std::map<std::string, std::string>> Query(const std::string& resource) {
+  std::map<std::string, std::string> out;
+  const auto mark = resource.find('?');
+  if (mark == std::string::npos) return out;
+  const std::string text = resource.substr(mark + 1);
+  if (text.size() > 512) return std::nullopt;
+  size_t pos = 0;
+  while (pos <= text.size()) {
+    size_t end = text.find('&', pos);
+    if (end == std::string::npos) end = text.size();
+    const std::string pair = text.substr(pos, end - pos);
+    pos = end + 1;
+    if (pair.empty()) continue;
+    const auto eq = pair.find('=');
+    if (eq == std::string::npos) return std::nullopt;
+    const std::string name = pair.substr(0, eq), value = pair.substr(eq + 1);
+    if (value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-@") !=
+        std::string::npos || value.size() > 128 || out.count(name))
+      return std::nullopt;
+    out[name] = value;
+  }
+  return out;
+}
+
+bool Number(const std::map<std::string, std::string>& query, const char* name, int64_t& out) {
+  const auto it = query.find(name);
+  if (it == query.end()) return true;
+  if (it->second.empty() || it->second.size() > 18 ||
+      it->second.find_first_not_of("0123456789") != std::string::npos)
+    return false;
+  out = std::stoll(it->second);
+  return true;
+}
+
 std::string Join(const std::vector<int64_t>& ids) {
   std::string out;
   for (auto id : ids) out += (out.empty() ? "" : ",") + std::to_string(id);
@@ -111,7 +149,8 @@ PortalResponse Portal::Admin(const PortalRequest& request, const Current& curren
   if (request.method == "GET") {
     if (rest == "overview") return AdminOverview();
     if (rest == "audit") return AdminAudit(request);
-    if (rest == "connections") return AdminConnections(request);
+    if (rest == "connections" || rest.rfind("connections?", 0) == 0) return AdminConnections(request);
+    if (rest == "enrol-codes") return AdminEnrolCodes(request, current, "list", json::object());
     return Error(404, "not_found");
   }
   const auto slash = rest.find('/');
@@ -120,6 +159,7 @@ PortalResponse Portal::Admin(const PortalRequest& request, const Current& curren
   if (area == "technicians") return AdminTechnicians(request, current, action, body);
   if (area == "groups") return AdminGroups(request, current, action, body);
   if (area == "devices") return AdminDevices(request, current, action, body);
+  if (area == "enrol-codes") return AdminEnrolCodes(request, current, action, body);
   return Error(404, "not_found");
 }
 
@@ -175,21 +215,76 @@ PortalResponse Portal::AdminAudit(const PortalRequest& request) {
 }
 
 PortalResponse Portal::AdminConnections(const PortalRequest& request) {
-  int64_t before = 0;
-  const auto query = request.resource.find("?before=");
-  if (query != std::string::npos) {
-    const std::string value = request.resource.substr(query + 8);
-    if (value.empty() || value.size() > 18 || value.find_first_not_of("0123456789") != std::string::npos)
-      return Error(400, "bad_request");
-    before = std::stoll(value);
-  }
+  const auto query = Query(request.resource);
+  if (!query) return Error(400, "bad_request");
+  int64_t before = 0, limit = 200;
+  LogFilter filter;
+  if (!Number(*query, "before", before) || !Number(*query, "limit", limit) ||
+      !Number(*query, "from", filter.from) || !Number(*query, "to", filter.to) || limit < 1 || limit > 500)
+    return Error(400, "bad_request");
+  auto text = [&](const char* name) {
+    const auto it = query->find(name);
+    return it == query->end() ? std::string() : it->second;
+  };
+  filter.username = text("username");
+  filter.device = text("device");
+  filter.outcome = text("outcome");
+  if (!filter.outcome.empty() && filter.outcome != "allowed" && filter.outcome != "connected" &&
+      filter.outcome != "refused")
+    return Error(400, "bad_request");
   json entries = json::array();
-  for (const auto& e : connect_.List(200, before))
+  for (const auto& e : connect_.List(static_cast<size_t>(limit), before, filter))
     entries.push_back({{"id", e.id}, {"at", e.at}, {"technician_id", e.technician_id},
                        {"username", e.username}, {"device_id", e.device_id}, {"device_name", e.device_name},
                        {"source", e.source}, {"client_id", e.client_id}, {"outcome", e.outcome},
-                       {"reason", e.reason}, {"connected_at", e.connected_at}, {"ended_at", e.ended_at}});
+                       {"reason", e.reason}, {"connected_at", e.connected_at}, {"ended_at", e.ended_at},
+                       {"method", e.method}, {"end_reason", e.end_reason}});
   return Json(200, {{"entries", entries}});
+}
+
+PortalResponse Portal::AdminEnrolCodes(const PortalRequest& request, const Current& current,
+                                       const std::string& action, const json& body) {
+  if (!enrol_) return Error(404, "not_found");
+  const auto& actor = current.technician.username;
+  if (action == "list") {
+    std::map<int64_t, std::string> group_names;
+    for (const auto& g : library_.ListGroups()) group_names[g.id] = g.name;
+    json codes = json::array();
+    for (const auto& c : enrol_->List())
+      codes.push_back({{"id", c.id}, {"label", c.label}, {"created_by", c.created_by},
+                       {"created_at", c.created_at}, {"expires_at", c.expires_at},
+                       {"revoked_at", c.revoked_at}, {"max_uses", c.max_uses}, {"uses", c.uses},
+                       {"group_id", c.group_id},
+                       {"group_name", c.group_id && group_names.count(c.group_id) ? group_names[c.group_id] : ""}});
+    return Json(200, {{"codes", codes}});
+  }
+  if (action == "create") {
+    const auto label = Text(body, "label", 100);
+    const auto days = body.find("days"), uses = body.find("max_uses"), group = body.find("group_id");
+    if (!label || days == body.end() || !days->is_number_integer() || uses == body.end() ||
+        !uses->is_number_integer() || (group != body.end() && !group->is_number_integer()))
+      return Error(400, "bad_request");
+    const int64_t group_id = group == body.end() ? 0 : group->get<int64_t>();
+    if (group_id < 0 || (group_id > 0 && !library_.FindGroup(group_id))) return Error(400, "unknown_group");
+    int64_t id = 0;
+    std::string error;
+    const auto code = enrol_->Create(*label, days->get<int64_t>(), uses->get<int64_t>(), group_id, actor,
+                                     &id, &error);
+    if (!code) return Error(error == "database_error" || error == "random_failed" ? 503 : 400, error);
+    library_.Audit(actor, "create_enrol_code", *label,
+                   "days=" + std::to_string(days->get<int64_t>()) + " uses=" +
+                       std::to_string(uses->get<int64_t>()) + " group=" + std::to_string(group_id),
+                   request.source);
+    return Json(200, {{"id", id}, {"code", EnrolStore::Display(*code)}});
+  }
+  if (action == "revoke") {
+    const auto id = Id(body, "id");
+    if (!id) return Error(400, "bad_request");
+    if (!enrol_->Revoke(*id)) return Error(404, "not_found");
+    library_.Audit(actor, "revoke_enrol_code", std::to_string(*id), "", request.source);
+    return Json(200, {{"ok", true}});
+  }
+  return Error(404, "not_found");
 }
 
 PortalResponse Portal::AdminTechnicians(const PortalRequest& request, const Current& current,

@@ -102,8 +102,23 @@ class SignalNegotiation {
                        const std::string& portal_cookie)> redeem_ticket;
     std::function<void(const std::string& device_id, const std::string& client_id,
                        const std::string& source, const std::string& reason)> refused;
+    // Temporary access (step 6): decides whether a device password or invite
+    // code may be tried at all, and logs the attempt. A positive log_id is
+    // then settled with password_result.
+    struct Attempt {
+      bool allowed = true;
+      int64_t log_id = 0;
+    };
+    std::function<Attempt(const std::string& device_id, const std::string& client_id,
+                          const std::string& source, const std::string& portal_cookie,
+                          const std::string& method)> begin_password;
+    std::function<void(int64_t log_id, bool connected, const std::string& reason)> password_result;
   };
   void SetConnectPolicy(ConnectPolicy policy) { connect_policy_ = std::move(policy); }
+  // VendiDesk: the server itself ends a guest's session on a device (access
+  // removed). Cancels its resume pass and tells both ends to stop. False if
+  // the guest was not in that device's session.
+  bool EndGuestSession(const std::string& transmission_id, const std::string& guest_id);
   std::shared_ptr<DeviceAuthLimiter> AuthLimiter() const { return device_auth_limiter_; }
 
  private:

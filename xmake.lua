@@ -171,6 +171,18 @@ target("vendidesk_connect_test")
     add_deps("vendidesk", "negotiation")
     add_files("tests/vendidesk_connect_test.cpp")
 
+target("vendidesk_revoke_test")
+    set_kind("binary")
+    set_default(false)
+    add_deps("vendidesk", "negotiation")
+    add_files("tests/vendidesk_revoke_test.cpp")
+
+target("vendidesk_enrol_test")
+    set_kind("binary")
+    set_default(false)
+    add_deps("vendidesk")
+    add_files("tests/vendidesk_enrol_test.cpp")
+
 target("vendidesk_library_test")
     set_kind("binary")
     set_default(false)

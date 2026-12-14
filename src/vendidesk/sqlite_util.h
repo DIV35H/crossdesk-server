@@ -70,6 +70,22 @@ inline sqlite3* OpenDatabase(const std::string& path, const std::string& schema)
   return db;
 }
 
+// Adds a column to an existing table if an older version created the table
+// without it. `table`, `column` and `declaration` are fixed text from our own
+// code, never user input. Throws on failure.
+inline void EnsureColumn(sqlite3* db, const std::string& table, const std::string& column,
+                         const std::string& declaration) {
+  {
+    Statement info(db, ("PRAGMA table_info(" + table + ");").c_str());
+    if (!info) throw std::runtime_error("Cannot read VendiDesk table " + table);
+    while (info.Step() == SQLITE_ROW)
+      if (info.Text(1) == column) return;
+  }
+  const std::string sql = "ALTER TABLE " + table + " ADD COLUMN " + column + " " + declaration + ";";
+  if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK)
+    throw std::runtime_error("Cannot add column " + column + " to VendiDesk table " + table);
+}
+
 }  // namespace vendidesk
 
 #endif  // VENDIDESK_SQLITE_UTIL_H_

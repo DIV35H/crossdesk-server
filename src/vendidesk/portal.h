@@ -21,6 +21,10 @@
  *   POST /api/portal/admin/technicians/{create,update,reset-password,reset-2fa}
  *   POST /api/portal/admin/groups/{create,update,delete}
  *   POST /api/portal/admin/devices/{enrol,update,remove}
+ *   GET  /api/portal/admin/connections  connection log; filters: username, device,
+ *                                       outcome, from, to (unix seconds), before, limit
+ *   GET  /api/portal/admin/enrol-codes  enrolment codes (step 7)
+ *   POST /api/portal/admin/enrol-codes/{create,revoke}
  *   GET  /api/portal/check-admin        204 if signed in as an admin (used by nginx)
  *
  * Every POST except login needs the session's anti-forgery token in the
@@ -41,6 +45,7 @@
 
 #include "device_auth_limiter.h"
 #include "connect_store.h"
+#include "enrol_store.h"
 #include "library_store.h"
 #include "session_store.h"
 #include "technician_store.h"
@@ -79,6 +84,8 @@ class Portal {
   PortalResponse Handle(const PortalRequest& request);
 
   static std::string ExtractCookie(const std::string& header, const std::string& name);
+  // Step 7: enables the enrolment-code admin pages.
+  void SetEnrolStore(EnrolStore* enrol) { enrol_ = enrol; }
 
  private:
   struct Current {
@@ -114,6 +121,8 @@ class Portal {
                              const std::string& action, const nlohmann::json& body);
   PortalResponse AdminDevices(const PortalRequest& request, const Current& current,
                               const std::string& action, const nlohmann::json& body);
+  PortalResponse AdminEnrolCodes(const PortalRequest& request, const Current& current,
+                                 const std::string& action, const nlohmann::json& body);
   static nlohmann::json DeviceJson(const DeviceRecord& device, bool admin);
 
   // Issues the session cookie and reports the next stage to the page.
@@ -128,6 +137,7 @@ class Portal {
   SessionStore& sessions_;
   LibraryStore& library_;
   ConnectStore& connect_;
+  EnrolStore* enrol_ = nullptr;
   std::function<int64_t()> now_;
   DeviceAuthLimiter setup_limiter_;  // wrong codes while setting up two-step sign-in
   int64_t next_prune_ = 0;

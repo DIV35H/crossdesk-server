@@ -5,7 +5,10 @@
 
 #include "server_hooks.h"
 
+#include <cctype>
 #include <cstdlib>
+#include <map>
+#include <optional>
 #include <utility>
 
 #include "log.h"
@@ -45,7 +48,9 @@ ServerHooks::ServerHooks(const std::string& db_path,
   sessions_ = std::make_unique<SessionStore>(db_path, TechnicianStore::SystemNow);
   library_ = std::make_unique<LibraryStore>(db_path, TechnicianStore::SystemNow);
   connect_ = std::make_unique<ConnectStore>(db_path, TechnicianStore::SystemNow);
+  enrol_ = std::make_unique<EnrolStore>(db_path, TechnicianStore::SystemNow);
   portal_ = std::make_unique<Portal>(*technicians_, *sessions_, *library_, *connect_);
+  portal_->SetEnrolStore(enrol_.get());
   const std::string require = Env("VENDIDESK_REQUIRE_TICKET");
   require_ticket_ = require == "1" || require == "true" || require == "on" || require == "yes";
 
@@ -156,6 +161,172 @@ void ServerHooks::LogRefused(const std::string& device_id, const std::string& cl
     connect_->LogRefused(0, "", device_id, source, client_id, reason);
   } catch (const std::exception& error) {
     LOG_ERROR("VendiDesk: could not log a refused connection: {}", error.what());
+  }
+}
+
+ServerHooks::Attempt ServerHooks::BeginPassword(const std::string& device_id,
+                                                const std::string& client_id,
+                                                const std::string& source,
+                                                const std::string& portal_cookie_header,
+                                                const std::string& method) {
+  try {
+    // Who is asking: a technician only if this connection carries their
+    // active portal sign-in.
+    std::optional<Technician> technician;
+    const std::string token = Portal::ExtractCookie(portal_cookie_header, Portal::kCookieName);
+    if (SessionStore::ValidTokenFormat(token)) {
+      const auto session = sessions_->Find(token);
+      if (session && session->stage == Stage::Active) {
+        technician = technicians_->Find(session->technician_id);
+        if (technician && technician->disabled) technician.reset();
+      }
+    }
+    const int64_t technician_id = technician ? technician->id : 0;
+    const std::string username = technician ? technician->username : "";
+    auto refuse = [&](const char* reason) {
+      connect_->LogRefused(technician_id, username, device_id, source, client_id, reason);
+      return Attempt{false, 0};
+    };
+    if (library_->IsEnrolled(device_id))
+      return refuse(method == "invite" ? "invite_not_allowed" : "password_not_allowed");
+    if (!technician && require_ticket_) return refuse("sign_in_required");
+    if (technician) {
+      const auto wrong = connect_->CountRefusals(technician_id, "password_verification_failed",
+                                                 TechnicianStore::SystemNow() - kWrongPasswordWindow);
+      if (wrong < 0) return refuse("policy_check_failed");
+      if (wrong >= kMaxWrongPasswords) return refuse("too_many_wrong_passwords");
+    }
+    const auto log_id = connect_->BeginAttempt(technician_id, technician ? technician->auth_epoch : 0,
+                                               username, device_id, source, client_id, method);
+    if (log_id <= 0) return Attempt{false, 0};  // cannot log: fail closed
+    return Attempt{true, log_id};
+  } catch (const std::exception& error) {
+    LOG_ERROR("VendiDesk: temporary access check failed: {}", error.what());
+    return Attempt{false, 0};  // fail closed
+  }
+}
+
+void ServerHooks::PasswordResult(int64_t log_id, bool connected, const std::string& reason) {
+  try {
+    if (connected) connect_->MarkConnected(log_id, "", "");
+    else connect_->MarkRefused(log_id, "", "", reason.empty() ? "refused" : reason);
+  } catch (const std::exception& error) {
+    LOG_ERROR("VendiDesk: could not log a temporary access result: {}", error.what());
+  }
+}
+
+bool ServerHooks::SubmitAccessSweep(std::function<void(std::vector<EndOrder>)> done) {
+  return worker_->Submit([this, done = std::move(done)] { done(AccessSweep()); });
+}
+
+std::vector<ServerHooks::EndOrder> ServerHooks::AccessSweep() {
+  std::vector<EndOrder> orders;
+  try {
+    std::map<std::string, bool> enrolled;
+    std::map<int64_t, std::optional<Technician>> accounts;
+    for (const auto& open : connect_->OpenSessions()) {
+      auto managed = enrolled.find(open.device_id);
+      if (managed == enrolled.end())
+        managed = enrolled.emplace(open.device_id, library_->IsEnrolled(open.device_id)).first;
+      const char* reason = nullptr;
+      if (open.technician_id > 0) {
+        auto account = accounts.find(open.technician_id);
+        if (account == accounts.end())
+          account = accounts.emplace(open.technician_id, technicians_->Find(open.technician_id)).first;
+        const auto& technician = account->second;
+        if (!technician || technician->disabled) reason = "account_disabled";
+        else if (open.auth_epoch != 0 && technician->auth_epoch != open.auth_epoch) reason = "account_changed";
+        else if (open.method == "ticket" && !managed->second) reason = "device_removed_from_library";
+        else if (managed->second && !library_->CanAccess(open.technician_id, open.device_id))
+          reason = "access_removed";
+      } else if (managed->second) {
+        // An anonymous password session to a device enrolled since.
+        reason = "device_now_in_library";
+      }
+      if (reason) orders.push_back({open.log_id, open.device_id, open.client_id, reason});
+    }
+  } catch (const std::exception& error) {
+    LOG_ERROR("VendiDesk: access check failed: {}", error.what());
+  }
+  return orders;
+}
+
+void ServerHooks::EndingSession(const EndOrder& order) {
+  try {
+    if (connect_->EndSession(order.log_id, order.reason))
+      LOG_WARN("VendiDesk: ending session of [{}] on device [{}]: {}", order.client_id,
+               order.device_id, order.reason);
+  } catch (const std::exception& error) {
+    LOG_ERROR("VendiDesk: could not log a session end: {}", error.what());
+  }
+}
+
+bool ServerHooks::IsManaged(const std::string& device_id) {
+  try {
+    return library_->IsEnrolled(device_id);
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+ServerHooks::EnrolOutcome ServerHooks::Enrol(const std::string& device_id, const std::string& code,
+                                             const std::string& host_name, const std::string& platform,
+                                             const std::string& source) {
+  const int64_t now = TechnicianStore::SystemNow();
+  {
+    std::lock_guard<std::mutex> lock(enrol_mutex_);
+    auto it = enrol_failures_.find(device_id);
+    if (it != enrol_failures_.end() && now - it->second.second > 15 * 60) enrol_failures_.erase(it);
+    it = enrol_failures_.find(device_id);
+    if (it != enrol_failures_.end() && it->second.first >= kMaxEnrolFailures)
+      return {false, "too_many_attempts"};
+  }
+  auto failed = [&](const std::string& reason) {
+    std::lock_guard<std::mutex> lock(enrol_mutex_);
+    if (enrol_failures_.size() > 10000) enrol_failures_.clear();
+    auto& entry = enrol_failures_[device_id];
+    if (entry.first == 0) entry.second = now;
+    ++entry.first;
+    LOG_WARN("VendiDesk: device [{}] could not enrol with a code: {} (from {})", device_id, reason, source);
+    return EnrolOutcome{false, reason};
+  };
+  try {
+    if (library_->IsEnrolled(device_id)) return {true, "already_enrolled"};
+    EnrolCode record;
+    const auto taken = enrol_->Redeem(code, &record);
+    if (taken == RedeemResult::Database) return {false, "database_error"};
+    if (taken != RedeemResult::Taken) return failed(RedeemResultCode(taken));
+
+    std::string name;
+    for (unsigned char c : host_name.substr(0, 100))
+      if (c >= 0x20 && c != 0x7f) name += static_cast<char>(c);
+    if (!LibraryStore::ValidName(name)) name = "PC " + device_id;
+    std::string clean_platform;
+    for (unsigned char c : platform.substr(0, 32))
+      if (std::isalnum(c) || c == ' ' || c == '-' || c == '.' || c == '_') clean_platform += static_cast<char>(c);
+    const std::string notes = "Enrolled with code \"" + record.label + "\"" +
+                              (clean_platform.empty() ? "" : " (" + clean_platform + ")");
+    const auto error = library_->EnrolDevice(device_id, name, notes, "code:" + std::to_string(record.id));
+    if (error == LibraryError::AlreadyEnrolled) {
+      enrol_->Unredeem(record.id);
+      return {true, "already_enrolled"};
+    }
+    if (error != LibraryError::None) {
+      enrol_->Unredeem(record.id);
+      return {false, LibraryErrorCode(error)};
+    }
+    std::string group_note;
+    if (record.group_id > 0) {
+      const auto group_error = library_->AddDeviceToGroup(record.group_id, device_id);
+      group_note = group_error == LibraryError::None ? " group=" + std::to_string(record.group_id)
+                                                     : " group not found";
+    }
+    library_->Audit("code:" + record.label, "enrol_device", device_id, "name=" + name + group_note, source);
+    LOG_INFO("VendiDesk: device [{}] enrolled itself with code [{}] (from {})", device_id, record.label, source);
+    return {true, "enrolled"};
+  } catch (const std::exception& error) {
+    LOG_ERROR("VendiDesk: enrolment failed: {}", error.what());
+    return {false, "database_error"};
   }
 }
 

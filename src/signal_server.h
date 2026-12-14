@@ -204,6 +204,10 @@ class SignalServer {
 
   void ScheduleRuntimeHeartbeat();
   void ScheduleRecoveredSessionCleanup(Clock::time_point deadline);
+  void ScheduleVendiDeskAccessSweep();  // VendiDesk
+  bool VendiDeskEnrol(websocketpp::connection_hdl hdl, const json& j,
+                      const std::string& source);  // VendiDesk
+  static constexpr int kVendiDeskSweepMs = 3000;  // VendiDesk
   void ApplySettings(const std::string& group, const RuntimeSettings::State& state);
   void ScheduleRetentionCleanup();
 

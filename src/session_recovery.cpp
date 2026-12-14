@@ -120,6 +120,11 @@ bool SessionRecovery::Manages(const std::string& tx, const std::string& guest) {
   return tickets_.count({tx, guest}) != 0;
 }
 
+void SessionRecovery::Revoke(const std::string& tx, const std::string& guest) {  // VendiDesk
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  Remove({tx, guest});
+}
+
 bool SessionRecovery::IsRecovering(const std::string& tx, const std::string& guest) {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   const auto it = tickets_.find({tx, guest});

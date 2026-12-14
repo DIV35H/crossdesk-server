@@ -118,3 +118,52 @@ uses it yet, so the running server behaves exactly as before.
   WebSocket's Cookie header and visitor address at open; passes them to the
   join; records session ends in the connection log.
 - `tests/vendidesk_connect_test.cpp`: drives the real join code.
+
+## 2026-12-14 – Removing access, temporary access, visitor address (VendiDesk Phase 4, step 6)
+
+- **Ending sessions when access is removed.** Every 3 seconds the server
+  checks the sessions the connection log says are open
+  (`ServerHooks::AccessSweep`, on VendiDesk's own worker) and ends those no
+  longer allowed: account disabled, account changed (password, role or
+  two-step reset), device unassigned, device taken out of the library, or a
+  device put into the library during an anonymous password session.
+  `SignalNegotiation::EndGuestSession` (upstream file, addition marked) tells
+  both the technician's side and the device to stop, takes the guest out of
+  the device's session and cancels its resume pass
+  (`SessionRecovery::Revoke`, addition marked). The log records when and why
+  (`end_reason`).
+- **Temporary access.** For devices that are not in the library, a device
+  password or the app's temporary code is checked as before, but now every
+  attempt is logged (with the technician's name if the connection carries
+  their portal sign-in), at most 10 wrong passwords per technician per 15
+  minutes, and with `VENDIDESK_REQUIRE_TICKET=1` only signed-in technicians
+  may use it (`ServerHooks::BeginPassword`). Library devices still refuse
+  passwords and codes.
+- **Visitor address.** Once a WebSocket is open, the server's password
+  lock-outs and per-address limits use the visitor's real address passed by
+  our own nginx (only trusted from `VENDIDESK_TRUSTED_PROXIES`), not nginx's
+  address, which every visitor through the tunnel shares
+  (`signal_server.cpp`, marked).
+- `vd_connection_log` gains `method`, `auth_epoch` and `end_reason` (added to
+  existing databases automatically).
+- Deployment: relay passes (`COTURN_CREDENTIAL_TTL_SECONDS`) are now 600
+  seconds. Tested: coturn keeps an existing relay alive after its pass
+  expires, and refuses a new relay with an expired pass.
+- `tests/vendidesk_revoke_test.cpp`.
+
+## 2026-12-14 – Enrolment codes, connection log filters (VendiDesk Phase 4, step 7)
+
+- `src/vendidesk/enrol_store.{h,cpp}`: enrolment codes (`vd_enrol_codes`):
+  12 characters (60 random bits), shown once, stored as SHA-256; label,
+  1–90 days, 1–1000 uses, optional group; revocable. Uses are counted with a
+  conditional update.
+- New WebSocket message `vendidesk_enrol` {code, host_name, platform}: a
+  device signed in to the server enrols itself (only its own ID), named after
+  the computer, into the code's group. At most 5 wrong codes per device per
+  15 minutes. After sign-in the server also tells every device whether it is
+  in the library (`vendidesk_device` {managed}); older apps ignore both.
+- Admin API: `GET /api/portal/admin/enrol-codes`,
+  `POST /api/portal/admin/enrol-codes/{create,revoke}`;
+  `GET /api/portal/admin/connections` takes filters (technician, device,
+  outcome, from, to, page size).
+- `tests/vendidesk_enrol_test.cpp`.

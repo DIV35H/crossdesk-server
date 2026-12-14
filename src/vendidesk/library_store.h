@@ -118,6 +118,8 @@ class LibraryStore {
   LibraryError SetGroupDevices(int64_t group_id, const std::vector<std::string>& device_ids);
   LibraryError SetTechnicianGroups(int64_t technician_id, const std::vector<int64_t>& group_ids);
   std::vector<int64_t> GroupsOfTechnician(int64_t technician_id);
+  // Adds one enrolled device to a group (enrolment codes, step 7).
+  LibraryError AddDeviceToGroup(int64_t group_id, const std::string& device_id);
 
   // Registered devices online now that are not in the library yet (to enrol).
   std::vector<DeviceRecord> OnlineUnenrolled(size_t limit = 200);

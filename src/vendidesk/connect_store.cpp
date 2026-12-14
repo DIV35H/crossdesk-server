@@ -82,6 +82,15 @@ std::string Clip(const std::string& text, size_t limit) {
 
 ConnectStore::ConnectStore(const std::string& db_path, WallClock now) : now_(std::move(now)) {
   db_ = OpenDatabase(db_path, kSchema);
+  try {  // step 6 columns, added to logs created by step 4
+    EnsureColumn(db_, "vd_connection_log", "method", "TEXT NOT NULL DEFAULT ''");
+    EnsureColumn(db_, "vd_connection_log", "auth_epoch", "INTEGER NOT NULL DEFAULT 0");
+    EnsureColumn(db_, "vd_connection_log", "end_reason", "TEXT NOT NULL DEFAULT ''");
+  } catch (...) {
+    sqlite3_close(db_);
+    db_ = nullptr;
+    throw;
+  }
 }
 
 ConnectStore::~ConnectStore() { sqlite3_close(db_); }
@@ -117,8 +126,8 @@ std::optional<std::string> ConnectStore::Issue(int64_t technician_id, int64_t au
   bool ok = false;
   {
     Statement log(db_,
-        "INSERT INTO vd_connection_log (at, technician_id, username, device_id, device_name, source, outcome, reason)"
-        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'allowed', 'ticket issued');");
+        "INSERT INTO vd_connection_log (at, technician_id, username, device_id, device_name, source, outcome, reason,"
+        " method, auth_epoch) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'allowed', 'ticket issued', 'ticket', ?7);");
     if (log) {
       log.Bind(1, now);
       log.Bind(2, technician_id);
@@ -126,6 +135,7 @@ std::optional<std::string> ConnectStore::Issue(int64_t technician_id, int64_t au
       log.Bind(4, device_id);
       log.Bind(5, Clip(device_name, 400));
       log.Bind(6, Clip(source, 64));
+      log.Bind(7, auth_epoch);
       ok = log.Step() == SQLITE_DONE;
     }
   }
@@ -215,7 +225,8 @@ void ConnectStore::MarkRefused(int64_t log_id, const std::string& client_id,
                                const std::string& source, const std::string& reason) {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   Statement stmt(db_,
-      "UPDATE vd_connection_log SET outcome='refused', reason=?2, client_id=?3,"
+      "UPDATE vd_connection_log SET outcome='refused', reason=?2,"
+      " client_id=CASE WHEN ?3='' THEN client_id ELSE ?3 END,"
       " source=CASE WHEN ?4='' THEN source ELSE ?4 END WHERE id=?1;");
   if (!stmt) return;
   stmt.Bind(1, log_id);
@@ -229,7 +240,8 @@ void ConnectStore::MarkConnected(int64_t log_id, const std::string& client_id,
                                  const std::string& source) {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   Statement stmt(db_,
-      "UPDATE vd_connection_log SET outcome='connected', reason='', connected_at=?2, client_id=?3,"
+      "UPDATE vd_connection_log SET outcome='connected', reason='', connected_at=?2,"
+      " client_id=CASE WHEN ?3='' THEN client_id ELSE ?3 END,"
       " source=CASE WHEN ?4='' THEN source ELSE ?4 END WHERE id=?1;");
   if (!stmt) return;
   stmt.Bind(1, log_id);
@@ -251,20 +263,94 @@ void ConnectStore::MarkEnded(const std::string& device_id, const std::string& cl
   stmt.Step();
 }
 
-std::vector<ConnectionEntry> ConnectStore::List(size_t limit, int64_t before_id) {
+std::vector<ConnectionEntry> ConnectStore::List(size_t limit, int64_t before_id,
+                                               const LogFilter& filter) {
   std::vector<ConnectionEntry> entries;
-  limit = std::min<size_t>(std::max<size_t>(limit, 1), 500);
+  limit = std::min<size_t>(std::max<size_t>(limit, 1), 1000);
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   Statement stmt(db_,
       "SELECT id, at, technician_id, username, device_id, device_name, source, client_id, outcome, reason,"
-      " connected_at, ended_at FROM vd_connection_log WHERE (?1=0 OR id<?1) ORDER BY id DESC LIMIT ?2;");
+      " connected_at, ended_at, method, end_reason FROM vd_connection_log"
+      " WHERE (?1=0 OR id<?1) AND (?3='' OR username=?3) AND (?4='' OR device_id=?4)"
+      " AND (?5='' OR outcome=?5) AND (?6=0 OR at>=?6) AND (?7=0 OR at<?7)"
+      " ORDER BY id DESC LIMIT ?2;");
   if (!stmt) return entries;
   stmt.Bind(1, before_id);
   stmt.Bind(2, static_cast<int64_t>(limit));
+  stmt.Bind(3, filter.username);
+  stmt.Bind(4, filter.device);
+  stmt.Bind(5, filter.outcome);
+  stmt.Bind(6, filter.from);
+  stmt.Bind(7, filter.to);
   while (stmt.Step() == SQLITE_ROW)
     entries.push_back({stmt.Int(0), stmt.Int(1), stmt.Int(2), stmt.Text(3), stmt.Text(4), stmt.Text(5),
-                       stmt.Text(6), stmt.Text(7), stmt.Text(8), stmt.Text(9), stmt.Int(10), stmt.Int(11)});
+                       stmt.Text(6), stmt.Text(7), stmt.Text(8), stmt.Text(9), stmt.Int(10), stmt.Int(11),
+                       stmt.Text(12), stmt.Text(13)});
   return entries;
+}
+
+int64_t ConnectStore::BeginAttempt(int64_t technician_id, int64_t auth_epoch,
+                                   const std::string& username, const std::string& device_id,
+                                   const std::string& source, const std::string& client_id,
+                                   const std::string& method) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  Prune();
+  Statement stmt(db_,
+      "INSERT INTO vd_connection_log (at, technician_id, username, device_id, device_name, source, client_id,"
+      " outcome, reason, method, auth_epoch) VALUES (?1, ?2, ?3, ?4,"
+      " COALESCE((SELECT name FROM vd_devices WHERE device_id=?4), ''), ?5, ?6, 'allowed', 'checking password',"
+      " ?7, ?8);");
+  if (!stmt) return 0;
+  stmt.Bind(1, now_());
+  stmt.Bind(2, technician_id);
+  stmt.Bind(3, Clip(username, 64));
+  stmt.Bind(4, Clip(device_id, 128));
+  stmt.Bind(5, Clip(source, 64));
+  stmt.Bind(6, Clip(client_id, 128));
+  stmt.Bind(7, Clip(method, 16));
+  stmt.Bind(8, auth_epoch);
+  if (stmt.Step() != SQLITE_DONE) {
+    LOG_ERROR("VendiDesk: could not write the connection log");
+    return 0;
+  }
+  return sqlite3_last_insert_rowid(db_);
+}
+
+int64_t ConnectStore::CountRefusals(int64_t technician_id, const std::string& reason, int64_t since) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  Statement stmt(db_,
+      "SELECT COUNT(*) FROM vd_connection_log WHERE technician_id=?1 AND outcome='refused'"
+      " AND reason=?2 AND at>=?3;");
+  if (!stmt) return -1;
+  stmt.Bind(1, technician_id);
+  stmt.Bind(2, reason);
+  stmt.Bind(3, since);
+  if (stmt.Step() != SQLITE_ROW) return -1;
+  return stmt.Int(0);
+}
+
+std::vector<OpenSession> ConnectStore::OpenSessions(size_t limit) {
+  std::vector<OpenSession> sessions;
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  Statement stmt(db_,
+      "SELECT id, technician_id, auth_epoch, device_id, client_id, method FROM vd_connection_log"
+      " WHERE connected_at>0 AND ended_at=0 ORDER BY id DESC LIMIT ?1;");
+  if (!stmt) throw std::runtime_error("cannot read open sessions");
+  stmt.Bind(1, static_cast<int64_t>(limit));
+  while (stmt.Step() == SQLITE_ROW)
+    sessions.push_back({stmt.Int(0), stmt.Int(1), stmt.Int(2), stmt.Text(3), stmt.Text(4), stmt.Text(5)});
+  return sessions;
+}
+
+bool ConnectStore::EndSession(int64_t log_id, const std::string& reason) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  Statement stmt(db_,
+      "UPDATE vd_connection_log SET ended_at=?2, end_reason=?3 WHERE id=?1 AND connected_at>0 AND ended_at=0;");
+  if (!stmt) return false;
+  stmt.Bind(1, log_id);
+  stmt.Bind(2, std::max<int64_t>(now_(), 1));
+  stmt.Bind(3, Clip(reason, 64));
+  return stmt.Step() == SQLITE_DONE && sqlite3_changes(db_) == 1;
 }
 
 void ConnectStore::Prune() {

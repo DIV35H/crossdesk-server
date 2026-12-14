@@ -303,7 +303,15 @@ SignalServer::SignalServer(uint16_t port, std::string certs_dir,
            return hooks->RedeemTicket(device, ticket, client, source, cookie);
          },
          [hooks](const std::string& device, const std::string& client, const std::string& source,
-                 const std::string& reason) { hooks->LogRefused(device, client, source, reason); }});
+                 const std::string& reason) { hooks->LogRefused(device, client, source, reason); },
+         [hooks](const std::string& device, const std::string& client, const std::string& source,
+                 const std::string& cookie, const std::string& method) {
+           const auto attempt = hooks->BeginPassword(device, client, source, cookie, method);
+           return SignalNegotiation::ConnectPolicy::Attempt{attempt.allowed, attempt.log_id};
+         },
+         [hooks](int64_t log_id, bool connected, const std::string& reason) {
+           hooks->PasswordResult(log_id, connected, reason);
+         }});
   }
   if (admin_listener_) {
     public_stats_db_ = std::make_unique<DeviceDBManager>(
@@ -888,6 +896,11 @@ bool SignalServer::OnOpen(websocketpp::connection_hdl hdl) {
         state.source_address, con->get_request_header("X-VendiDesk-Client-IP"));
   }
   CompleteHandshake(it->second, true);
+  // VendiDesk (step 6): from here on, password lock-outs and per-address
+  // limits apply to the real visitor, not to our nginx, which every visitor
+  // through the tunnel shares. Only our own nginx may state the address
+  // (VENDIDESK_TRUSTED_PROXIES); the handshake counters above stay per TCP peer.
+  if (vendidesk_ && !state.vendidesk_source.empty()) state.source_address = state.vendidesk_source;
   ++diagnostics_.opened;
   state.last_heartbeat = Clock::now();
   LOG_INFO("Websocket connection [{}] opened", state.id);
@@ -1258,6 +1271,67 @@ void SignalServer::ScheduleRuntimeHeartbeat() {
   });
 }
 
+// VendiDesk (step 7): a device enrols itself with a code from the installer.
+// Only the device this connection signed in as (its own ID, as the host of
+// its own session) can be enrolled; never another ID named in the message.
+bool SignalServer::VendiDeskEnrol(websocketpp::connection_hdl hdl, const json& j,
+                                  const std::string& source) {
+  json reply = {{"type", "vendidesk_enrol"}, {"status", "failed"}};
+  const auto id = transmission_manager_->GetUserId(hdl);
+  if (!vendidesk_ || !vendidesk::LibraryStore::ValidDeviceId(id) ||
+      !transmission_manager_->IsHostOfTransmission(id, id)) {
+    reply["reason"] = "not_signed_in_as_device";
+    SendMsg(hdl, reply);
+    return true;
+  }
+  auto text = [&](const char* name, size_t limit) -> std::optional<std::string> {
+    const auto it = j.find(name);
+    if (it == j.end()) return std::string();
+    if (!it->is_string() || it->get_ref<const std::string&>().size() > limit) return std::nullopt;
+    return it->get<std::string>();
+  };
+  const auto code = text("code", 32), host = text("host_name", 255), platform = text("platform", 32);
+  if (!code || code->empty() || !host || !platform) {
+    reply["reason"] = "bad_request";
+    SendMsg(hdl, reply);
+    return true;
+  }
+  const auto outcome = vendidesk_->Enrol(id, *code, *host, *platform, source);
+  reply["status"] = outcome.ok ? "success" : "failed";
+  reply["reason"] = outcome.reason;
+  reply["managed"] = outcome.ok;
+  SendMsg(hdl, reply);
+  return true;
+}
+
+// VendiDesk (step 6): every few seconds, end sessions whose access was
+// removed (account disabled or changed, device unassigned or taken out of the
+// library). The database check runs on VendiDesk's worker; ending the
+// sessions runs on the application worker like all signalling.
+void SignalServer::ScheduleVendiDeskAccessSweep() {
+  if (stopping_ || !vendidesk_) return;
+  server_.set_timer(kVendiDeskSweepMs, [this](websocketpp::lib::error_code ec) {
+    if (ec || stopping_) return;
+    auto again = [this] {
+      server_.get_io_service().post([this] { ScheduleVendiDeskAccessSweep(); });
+    };
+    const bool queued = vendidesk_->SubmitAccessSweep(
+        [this, again](std::vector<vendidesk::ServerHooks::EndOrder> orders) {
+          if (stopping_) return;
+          if (!orders.empty() &&
+              !application_worker_->Submit([this, orders = std::move(orders)] {
+                for (const auto& order : orders) {
+                  vendidesk_->EndingSession(order);
+                  signal_negotiation_->EndGuestSession(order.device_id, order.client_id);
+                }
+              }))
+            LOG_WARN("VendiDesk: busy; ending sessions postponed to the next check");
+          again();
+        });
+    if (!queued) again();
+  });
+}
+
 void SignalServer::ScheduleRecoveredSessionCleanup(Clock::time_point deadline) {
   const auto delay = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
   server_.set_timer(std::max<int64_t>(0, delay.count()), [this](websocketpp::lib::error_code ec) {
@@ -1519,6 +1593,7 @@ void SignalServer::Run() {
              configured_max_connections, max_connections_, fd_usage_.soft_limit);
   PublishAdminCapacity();
   ScheduleRecoveredSessionCleanup(recovery_cleanup_due_);
+  ScheduleVendiDeskAccessSweep();  // VendiDesk
   StartAdminListener();
   AcceptNext();
   ScheduleMaintenance();
@@ -1968,6 +2043,10 @@ void SignalServer::ProcessMessage(
               const auto id = transmission_manager_->GetUserId(hdl);
               if (presence_manager_ && !id.empty())
                 presence_manager_->OnLogin(id, id, hdl);
+              // VendiDesk (step 7): tell a device whether it is in the device
+              // library, so the app can switch off its direct LAN access.
+              if (vendidesk_ && vendidesk::LibraryStore::ValidDeviceId(id))
+                SendMsg(hdl, {{"type", "vendidesk_device"}, {"managed", vendidesk_->IsManaged(id)}});
             });
         break;
       case "session_route"_H:
@@ -1984,6 +2063,9 @@ void SignalServer::ProcessMessage(
         break;
       case "disconnect_peer"_H:
         valid = signal_negotiation_->disconnect_peer(hdl, j);
+        break;
+      case "vendidesk_enrol"_H:  // VendiDesk (step 7)
+        valid = VendiDeskEnrol(hdl, j, state->source_address);
         break;
       case "query_user_id_list"_H:
         valid = signal_negotiation_->query_user_id_list(hdl, j, state->source_address,

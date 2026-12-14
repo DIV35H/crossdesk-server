@@ -33,6 +33,8 @@ class SessionRecovery {
   nlohmann::json Status();
   bool Manages(const std::string& tx, const std::string& guest);
   bool IsRecovering(const std::string& tx, const std::string& guest);
+  // VendiDesk: cancels the resume pass of a session the server is ending.
+  void Revoke(const std::string& tx, const std::string& guest);
 
  private:
   struct Ticket {
