@@ -61,10 +61,13 @@ class SignalNegotiation {
   bool disconnect_peer(websocketpp::connection_hdl hdl, const json& j);
   bool query_user_id_list(websocketpp::connection_hdl hdl, const json& j,
                           const std::string& source_address = "",
-                          const CredentialDispatch& dispatch = {});
+                          const CredentialDispatch& dispatch = {},
+                          const std::string& client_address = "");  // VendiDesk
   bool join_transmission(websocketpp::connection_hdl hdl, const json& j,
                          const std::string& source_address = "",
-                         const CredentialDispatch& dispatch = {});
+                         const CredentialDispatch& dispatch = {},
+                         const std::string& client_address = "",    // VendiDesk
+                         const std::string& portal_cookie = "");    // VendiDesk
   void TickJoinDeliveries(const std::function<void(websocketpp::connection_hdl)>& probe);
   void ForgetSignalingHandle(websocketpp::connection_hdl hdl);
   bool FirstFrame(websocketpp::connection_hdl guest, const json& report);
@@ -90,9 +93,21 @@ class SignalNegotiation {
   }
   void SetCredentialRate(size_t limit) { credential_work_limiter_.SetSourceLimit(limit); }
   void SetSessionRecovery(SessionRecovery* recovery) { recovery_ = recovery; }
+  // VendiDesk: connection policy, supplied by src/vendidesk/server_hooks.
+  // Without it, "ticket:" credentials are refused and passwords work as upstream.
+  struct ConnectPolicy {
+    std::function<bool(const std::string& device_id)> allows_password;
+    std::function<bool(const std::string& device_id, const std::string& ticket,
+                       const std::string& client_id, const std::string& source,
+                       const std::string& portal_cookie)> redeem_ticket;
+    std::function<void(const std::string& device_id, const std::string& client_id,
+                       const std::string& source, const std::string& reason)> refused;
+  };
+  void SetConnectPolicy(ConnectPolicy policy) { connect_policy_ = std::move(policy); }
   std::shared_ptr<DeviceAuthLimiter> AuthLimiter() const { return device_auth_limiter_; }
 
  private:
+  ConnectPolicy connect_policy_;  // VendiDesk
   struct PasswordChangeResult {
     std::string password_fingerprint;
     json response;

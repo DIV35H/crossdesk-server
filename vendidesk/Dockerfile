@@ -34,7 +34,7 @@ RUN if [ "$RUN_TESTS" = 1 ]; then set -e; \
       for t in presence_manager_test device_retention_test transmission_manager_test \
                signal_negotiation_test credential_queue_test turn_credentials_test \
                admin_auth_test admin_controller_test \
-               vendidesk_technician_store_test vendidesk_portal_test vendidesk_library_test; do \
+               vendidesk_technician_store_test vendidesk_portal_test vendidesk_library_test vendidesk_connect_test; do \
         echo "=== $t"; xmake b --root -y "$t" >/dev/null; xmake r --root "$t"; \
       done; \
     fi

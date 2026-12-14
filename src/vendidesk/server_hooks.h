@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "bounded_executor.h"
+#include "connect_store.h"
 #include "library_store.h"
 #include "portal.h"
 #include "session_store.h"
@@ -44,6 +45,26 @@ class ServerHooks {
   std::string ClientAddress(const std::string& peer, const std::string& header) const;
   void Stop();
 
+  // ---- Connection policy, called from the signalling code (application
+  // worker thread). None of these throw.
+
+  // False when the fixed device password and invite codes must not be
+  // accepted for this device: it is in the library ("managed"), or the
+  // server-wide switch VENDIDESK_REQUIRE_TICKET is on.
+  bool AllowsPassword(const std::string& device_id);
+  // Redeems a connect ticket once. The connection presenting it must carry
+  // the portal cookie of the same technician, still signed in. Logged
+  // either way.
+  bool RedeemTicket(const std::string& device_id, const std::string& ticket,
+                    const std::string& client_id, const std::string& source,
+                    const std::string& portal_cookie_header);
+  // Logs an attempt the server refused before any ticket was involved.
+  void LogRefused(const std::string& device_id, const std::string& client_id,
+                  const std::string& source, const std::string& reason);
+  // A guest left a device's session: record the end time in the log.
+  void SessionEnded(const std::string& device_id, const std::string& client_id);
+  bool RequireTicket() const { return require_ticket_; }
+
   static std::vector<std::string> ParseList(const std::string& text);
   static bool PlausibleAddress(const std::string& text);
 
@@ -51,6 +72,8 @@ class ServerHooks {
   std::unique_ptr<TechnicianStore> technicians_;
   std::unique_ptr<SessionStore> sessions_;
   std::unique_ptr<LibraryStore> library_;
+  std::unique_ptr<ConnectStore> connect_;
+  bool require_ticket_ = false;
   std::unique_ptr<Portal> portal_;
   std::vector<std::string> trusted_proxies_;
   std::unique_ptr<BoundedExecutor> worker_;  // declared last: stops first

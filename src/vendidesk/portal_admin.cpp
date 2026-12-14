@@ -111,6 +111,7 @@ PortalResponse Portal::Admin(const PortalRequest& request, const Current& curren
   if (request.method == "GET") {
     if (rest == "overview") return AdminOverview();
     if (rest == "audit") return AdminAudit(request);
+    if (rest == "connections") return AdminConnections(request);
     return Error(404, "not_found");
   }
   const auto slash = rest.find('/');
@@ -170,6 +171,24 @@ PortalResponse Portal::AdminAudit(const PortalRequest& request) {
   for (const auto& e : library_.ListAudit(200, before))
     entries.push_back({{"id", e.id}, {"at", e.at}, {"actor", e.actor}, {"action", e.action},
                        {"target", e.target}, {"detail", e.detail}, {"source", e.source}});
+  return Json(200, {{"entries", entries}});
+}
+
+PortalResponse Portal::AdminConnections(const PortalRequest& request) {
+  int64_t before = 0;
+  const auto query = request.resource.find("?before=");
+  if (query != std::string::npos) {
+    const std::string value = request.resource.substr(query + 8);
+    if (value.empty() || value.size() > 18 || value.find_first_not_of("0123456789") != std::string::npos)
+      return Error(400, "bad_request");
+    before = std::stoll(value);
+  }
+  json entries = json::array();
+  for (const auto& e : connect_.List(200, before))
+    entries.push_back({{"id", e.id}, {"at", e.at}, {"technician_id", e.technician_id},
+                       {"username", e.username}, {"device_id", e.device_id}, {"device_name", e.device_name},
+                       {"source", e.source}, {"client_id", e.client_id}, {"outcome", e.outcome},
+                       {"reason", e.reason}, {"connected_at", e.connected_at}, {"ended_at", e.ended_at}});
   return Json(200, {{"entries", entries}});
 }
 

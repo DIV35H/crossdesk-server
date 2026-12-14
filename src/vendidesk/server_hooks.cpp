@@ -44,7 +44,10 @@ ServerHooks::ServerHooks(const std::string& db_path,
   technicians_ = std::make_unique<TechnicianStore>(db_path);
   sessions_ = std::make_unique<SessionStore>(db_path, TechnicianStore::SystemNow);
   library_ = std::make_unique<LibraryStore>(db_path, TechnicianStore::SystemNow);
-  portal_ = std::make_unique<Portal>(*technicians_, *sessions_, *library_);
+  connect_ = std::make_unique<ConnectStore>(db_path, TechnicianStore::SystemNow);
+  portal_ = std::make_unique<Portal>(*technicians_, *sessions_, *library_, *connect_);
+  const std::string require = Env("VENDIDESK_REQUIRE_TICKET");
+  require_ticket_ = require == "1" || require == "true" || require == "on" || require == "yes";
 
   const auto admin = technicians_->EnsureBootstrapAdmin(Env("ADMIN_USERNAME"),
                                                         Env("ADMIN_PASSWORD"));
@@ -56,8 +59,10 @@ ServerHooks::ServerHooks(const std::string& db_path,
     if (PlausibleAddress(proxy)) trusted_proxies_.push_back(proxy);
     else LOG_WARN("VendiDesk: ignoring invalid trusted proxy address [{}]", proxy);
   }
-  LOG_INFO("VendiDesk: technician portal ready; {} trusted proxy address(es)",
-           trusted_proxies_.size());
+  LOG_INFO("VendiDesk: technician portal ready; {} trusted proxy address(es); {}",
+           trusted_proxies_.size(),
+           require_ticket_ ? "technician sign-in required for every connection"
+                           : "technician sign-in required for library devices only");
   worker_ = std::make_unique<BoundedExecutor>(64, 0, std::move(on_error));
 }
 
@@ -91,6 +96,75 @@ bool ServerHooks::SubmitHttp(PortalRequest request, std::function<bool()> alive,
     }
     complete(std::move(response));
   });
+}
+
+bool ServerHooks::AllowsPassword(const std::string& device_id) {
+  if (require_ticket_) return false;
+  try {
+    return !library_->IsEnrolled(device_id);
+  } catch (const std::exception& error) {
+    LOG_ERROR("VendiDesk: connection policy check failed: {}", error.what());
+    return false;  // fail closed
+  }
+}
+
+bool ServerHooks::RedeemTicket(const std::string& device_id, const std::string& ticket,
+                               const std::string& client_id, const std::string& source,
+                               const std::string& portal_cookie_header) {
+  try {
+    ConnectTicket record;
+    const auto taken = connect_->Take(ticket, client_id, &record);
+    if (taken == TakeResult::Unknown) {
+      connect_->LogRefused(0, "", device_id, source, client_id, "ticket_unknown");
+      return false;
+    }
+    const auto technician = technicians_->Find(record.technician_id);
+    const std::string username = technician ? technician->username : "";
+    auto refuse = [&](const char* reason) {
+      // A second use gets its own log entry; otherwise the ticket's entry
+      // changes from "allowed" to "refused".
+      if (taken == TakeResult::AlreadyUsed)
+        connect_->LogRefused(record.technician_id, username, device_id, source, client_id, reason);
+      else
+        connect_->MarkRefused(record.log_id, client_id, source, reason);
+      LOG_WARN("VendiDesk: connect ticket of [{}] for [{}] refused: {} (from {})", username,
+               record.device_id, reason, source);
+      return false;
+    };
+    if (taken == TakeResult::AlreadyUsed) return refuse("ticket_already_used");
+    if (TechnicianStore::SystemNow() >= record.expires_at) return refuse("ticket_expired");
+    if (record.device_id != device_id) return refuse("ticket_for_other_device");
+    if (!technician || technician->disabled) return refuse("account_disabled");
+    if (technician->auth_epoch != record.auth_epoch) return refuse("account_changed");
+    const std::string token = Portal::ExtractCookie(portal_cookie_header, Portal::kCookieName);
+    const auto session = SessionStore::ValidTokenFormat(token) ? sessions_->Find(token) : std::nullopt;
+    if (!session || session->stage != Stage::Active || session->technician_id != record.technician_id)
+      return refuse("not_signed_in_on_this_connection");
+    if (!library_->CanAccess(record.technician_id, device_id)) return refuse("not_assigned");
+    connect_->MarkConnected(record.log_id, client_id, source);
+    LOG_INFO("VendiDesk: [{}] connected to device [{}] with a ticket (from {})", username, device_id, source);
+    return true;
+  } catch (const std::exception& error) {
+    LOG_ERROR("VendiDesk: connect ticket check failed: {}", error.what());
+    return false;  // fail closed
+  }
+}
+
+void ServerHooks::LogRefused(const std::string& device_id, const std::string& client_id,
+                             const std::string& source, const std::string& reason) {
+  try {
+    connect_->LogRefused(0, "", device_id, source, client_id, reason);
+  } catch (const std::exception& error) {
+    LOG_ERROR("VendiDesk: could not log a refused connection: {}", error.what());
+  }
+}
+
+void ServerHooks::SessionEnded(const std::string& device_id, const std::string& client_id) {
+  try {
+    connect_->MarkEnded(device_id, client_id);
+  } catch (const std::exception& error) {
+    LOG_ERROR("VendiDesk: could not log a session end: {}", error.what());
+  }
 }
 
 }  // namespace vendidesk

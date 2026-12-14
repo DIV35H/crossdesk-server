@@ -98,3 +98,23 @@ uses it yet, so the running server behaves exactly as before.
   admins to the admin pages and the original server console.
 - `tests/vendidesk_library_test.cpp`: the access rule (direct, via group,
   removed, disabled, deleted group, removed device) and the admin API.
+
+## 2026-12-14 – Connect tickets, managed devices, connection log (VendiDesk Phase 4, step 4)
+
+- `src/vendidesk/connect_store.{h,cpp}`: one-time connect tickets
+  (`vd_connect_tickets`; 256-bit, 60 seconds, one device, stored as SHA-256)
+  and the connection log (`vd_connection_log`, kept 1 year).
+- `POST /api/portal/connect` issues a ticket after checking the technician's
+  sign-in and assignment at that moment (at most 10 unused per technician);
+  `GET /api/portal/admin/connections` lists the log for admins.
+- `src/signal_negotiation.{h,cpp}` (upstream file, edits marked "VendiDesk"):
+  `join_transmission` accepts `<device>@ticket:<ticket>`. The ticket is used
+  up at admission and only if the WebSocket connection carries the portal
+  sign-in of the same technician, still valid, still assigned. For devices in
+  the library the fixed password and invite codes are refused (also for the
+  member-list query). `VENDIDESK_REQUIRE_TICKET=1` refuses them for every
+  device. Without the VendiDesk policy, tickets are refused.
+- `src/signal_server.{h,cpp}` (upstream files, edits marked): remembers each
+  WebSocket's Cookie header and visitor address at open; passes them to the
+  join; records session ends in the connection log.
+- `tests/vendidesk_connect_test.cpp`: drives the real join code.

@@ -220,6 +220,7 @@ SignalServer::SignalServer(uint16_t port, std::string certs_dir,
         } else {
           device_db_manager_->EndRemoteControlSession(transmission_id, host_id,
                                                       guest_id);
+          if (vendidesk_) vendidesk_->SessionEnded(transmission_id, guest_id);  // VendiDesk
         }
       });
   signal_negotiation_ = std::make_unique<SignalNegotiation>(
@@ -293,6 +294,17 @@ SignalServer::SignalServer(uint16_t port, std::string certs_dir,
           admin_listener_ ? kAdminConnections : 0);
   admin_worker_ = std::make_unique<BoundedExecutor>(32, 0, on_error);
   vendidesk_ = std::make_unique<vendidesk::ServerHooks>(db_path, on_error);  // VendiDesk
+  {  // VendiDesk: connect tickets and managed devices
+    auto* hooks = vendidesk_.get();
+    signal_negotiation_->SetConnectPolicy(
+        {[hooks](const std::string& device) { return hooks->AllowsPassword(device); },
+         [hooks](const std::string& device, const std::string& ticket, const std::string& client,
+                 const std::string& source, const std::string& cookie) {
+           return hooks->RedeemTicket(device, ticket, client, source, cookie);
+         },
+         [hooks](const std::string& device, const std::string& client, const std::string& source,
+                 const std::string& reason) { hooks->LogRefused(device, client, source, reason); }});
+  }
   if (admin_listener_) {
     public_stats_db_ = std::make_unique<DeviceDBManager>(
         db_path, DeviceDBManager::OpenMode::ReadOnly, routes);
@@ -868,6 +880,13 @@ bool SignalServer::OnOpen(websocketpp::connection_hdl hdl) {
   if (it == connections_.end()) return false;
   auto& state = *it->second;
   state.opened = true;
+  if (vendidesk_) {  // VendiDesk: remember who opened this connection
+    auto con = server_.get_con_from_hdl(hdl);
+    const auto cookie = con->get_request_header("Cookie");
+    if (cookie.size() <= 8192) state.vendidesk_cookie = cookie;
+    state.vendidesk_source = vendidesk_->ClientAddress(
+        state.source_address, con->get_request_header("X-VendiDesk-Client-IP"));
+  }
   CompleteHandshake(it->second, true);
   ++diagnostics_.opened;
   state.last_heartbeat = Clock::now();
@@ -1968,11 +1987,12 @@ void SignalServer::ProcessMessage(
         break;
       case "query_user_id_list"_H:
         valid = signal_negotiation_->query_user_id_list(hdl, j, state->source_address,
-                                                dispatch);
+                                                dispatch, state->vendidesk_source);
         break;
       case "join_transmission"_H:
         valid = signal_negotiation_->join_transmission(hdl, j, state->source_address,
-                                               dispatch);
+                                               dispatch, state->vendidesk_source,
+                                               state->vendidesk_cookie);
         break;
       case "join_first_frame"_H:
         valid = signal_negotiation_->FirstFrame(hdl, j);

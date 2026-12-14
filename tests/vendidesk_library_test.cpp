@@ -123,7 +123,8 @@ int main() {
     TechnicianStore technicians(path.string(), [&] { return wall; }, [&] { return steady; });
     SessionStore sessions(path.string(), [&] { return wall; });
     LibraryStore library(path.string(), [&] { return wall; });
-    Portal portal(technicians, sessions, library, [&] { return wall; }, [&] { return steady; });
+    ConnectStore connect(path.string(), [&] { return wall; });
+    Portal portal(technicians, sessions, library, connect, [&] { return wall; }, [&] { return steady; });
 
     const auto alice = technicians.Create("alice", "Alice", "temporary first pw", Role::Technician).technician;
     const auto bob = technicians.Create("bob", "Bob", "temporary first pw", Role::Technician).technician;

@@ -99,6 +99,8 @@ class LibraryStore {
   // Takes the device out of the library and removes every assignment to it.
   LibraryError RemoveDevice(const std::string& device_id);
   std::optional<DeviceRecord> FindDevice(const std::string& device_id);
+  // Throws if the database cannot be read (callers fail closed).
+  bool IsEnrolled(const std::string& device_id);
   std::vector<DeviceRecord> ListDevices();
   // Replaces who may reach this device (direct technicians and groups).
   LibraryError SetDeviceAccess(const std::string& device_id,

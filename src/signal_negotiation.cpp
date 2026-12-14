@@ -671,7 +671,8 @@ bool SignalNegotiation::disconnect_peer(websocketpp::connection_hdl hdl,
 bool SignalNegotiation::query_user_id_list(websocketpp::connection_hdl hdl,
                                            const json& j,
                                            const std::string& source_address,
-                                           const CredentialDispatch& dispatch) {
+                                           const CredentialDispatch& dispatch,
+                                           const std::string& client_address) {
   std::string transmission_id_pwd;
   if (!GetStringField(j, "transmission_id", transmission_id_pwd)) {
     LOG_ERROR("query_user_id_list missing or invalid field: transmission_id");
@@ -699,6 +700,17 @@ bool SignalNegotiation::query_user_id_list(websocketpp::connection_hdl hdl,
     send_msg_(hdl, failure);
     return true;
   }
+  // VendiDesk: no password checks (and no tickets) for managed devices here.
+  if (password.rfind("ticket:", 0) == 0 ||
+      (connect_policy_.allows_password && !connect_policy_.allows_password(transmission_id))) {
+    if (connect_policy_.refused)
+      connect_policy_.refused(transmission_id, transmission_manager_->GetUserId(hdl),
+                              client_address.empty() ? source_address : client_address,
+                              "member_query_password_not_allowed");
+    SetFailure(failure, "AUTHENTICATION_FAILED", "Authentication failed");
+    send_msg_(hdl, failure);
+    return true;
+  }
   AuthenticateDevice(
       hdl, source_address, transmission_id, password, failure,
       DeviceAuthLimiter::Operation::MemberQuery, dispatch,
@@ -720,7 +732,9 @@ bool SignalNegotiation::query_user_id_list(websocketpp::connection_hdl hdl,
 bool SignalNegotiation::join_transmission(websocketpp::connection_hdl hdl,
                                           const json& j,
                                           const std::string& source_address,
-                                          const CredentialDispatch& dispatch) {
+                                          const CredentialDispatch& dispatch,
+                                          const std::string& client_address,
+                                          const std::string& portal_cookie) {
   std::string transmission_id_pwd;
   if (!GetStringField(j, "transmission_id", transmission_id_pwd)) {
     LOG_ERROR("join_transmission missing or invalid field: transmission_id");
@@ -767,14 +781,32 @@ bool SignalNegotiation::join_transmission(websocketpp::connection_hdl hdl,
     send_msg_(hdl, failure);
     return true;
   }
+  // VendiDesk: a "ticket:" from the technician portal replaces the password.
+  // For managed devices (and for every device when the server-wide switch is
+  // on) the fixed password and invite codes are refused before any check.
+  const bool vd_ticket = password.rfind("ticket:", 0) == 0;
+  if (vd_ticket) password.erase(0, 7);
+  const std::string vd_source = client_address.empty() ? source_address : client_address;
+  if (vd_ticket ? (!connect_policy_.redeem_ticket || !ValidDeviceCredentials(transmission_id, password))
+                : (connect_policy_.allows_password && !connect_policy_.allows_password(transmission_id))) {
+    if (connect_policy_.refused)
+      connect_policy_.refused(transmission_id, user_id, vd_source,
+                              vd_ticket ? "ticket_not_accepted"
+                              : password.rfind("invite:", 0) == 0 ? "invite_not_allowed"
+                                                                  : "password_not_allowed");
+    SetFailure(failure, "AUTHENTICATION_FAILED", "Authentication failed");
+    send_msg_(hdl, failure);
+    return true;
+  }
+  const std::string vd_ticket_value = vd_ticket ? password : std::string();
+
   // Typed invitations are accepted exclusively by Join. Legacy fixed-password
   // clients use the original transmission_id format.
-  const bool temporary = password.rfind("invite:", 0) == 0;
+  const bool temporary = !vd_ticket && password.rfind("invite:", 0) == 0;
   if (temporary) password.erase(0, 7);
-  AuthenticateDevice(
-      hdl, source_address, transmission_id, password, failure,
-      DeviceAuthLimiter::Operation::RemoteConnection, dispatch,
-      [this, hdl, transmission_id, user_id, request_id, temporary, failure](const auto& invite) mutable {
+  auto admit =
+      [this, hdl, transmission_id, user_id, request_id, temporary, failure,
+       vd_ticket, vd_ticket_value, vd_source, portal_cookie](const auto& invite) mutable {
         std::string host_id =
             transmission_manager_->GetHostIdOfTransmission(transmission_id);
         websocketpp::connection_hdl host_hdl =
@@ -783,6 +815,8 @@ bool SignalNegotiation::join_transmission(websocketpp::connection_hdl hdl,
         if (host_id.empty() || host_hdl.expired()) {
           LOG_WARN("Remote [{}] is unavailable, cannot join transmission",
                    transmission_id.c_str());
+          if (vd_ticket && connect_policy_.refused)  // VendiDesk; the ticket stays unused
+            connect_policy_.refused(transmission_id, user_id, vd_source, "device_offline");
           json message = {{"type", "user_join_transmission"},
                           {"transmission_id", transmission_id},
                           {"status", "failed"}};
@@ -799,6 +833,9 @@ bool SignalNegotiation::join_transmission(websocketpp::connection_hdl hdl,
         if (AlreadyDelivered(key, hdl, request_id)) return;
         std::optional<int> remaining;
         const auto authorize = [&] {
+          if (vd_ticket)  // VendiDesk: checked and used up at admission
+            return connect_policy_.redeem_ticket(transmission_id, vd_ticket_value, user_id,
+                                                 vd_source, portal_cookie);
           if (!temporary) return true;
           if (!invite) return false;
           InviteRequests* history = nullptr;
@@ -847,7 +884,14 @@ bool SignalNegotiation::join_transmission(websocketpp::connection_hdl hdl,
           send_msg_(host_hdl, {{"type", "device_invite"}, {"action", *remaining == 0 ? "used" : "usage"},
                                {"remaining_uses", *remaining}, {"invite_id", invite->id}, {"user_id", transmission_id}});
         send_msg_(host_hdl, message);
-      }, "", temporary);
+      };
+  if (vd_ticket) {
+    admit(std::optional<DeviceDBManager::Invite>{});  // VendiDesk: no password hashing needed
+  } else {
+    AuthenticateDevice(hdl, source_address, transmission_id, password, failure,
+                       DeviceAuthLimiter::Operation::RemoteConnection, dispatch, admit, "",
+                       temporary);
+  }
 
   return true;
 }

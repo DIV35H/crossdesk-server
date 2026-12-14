@@ -42,10 +42,11 @@ bool IsJson(const std::string& content_type) {
 }  // namespace
 
 Portal::Portal(TechnicianStore& technicians, SessionStore& sessions, LibraryStore& library,
-               std::function<int64_t()> now, DeviceAuthLimiter::Now limiter_now)
+               ConnectStore& connect, std::function<int64_t()> now, DeviceAuthLimiter::Now limiter_now)
     : technicians_(technicians),
       sessions_(sessions),
       library_(library),
+      connect_(connect),
       now_(std::move(now)),
       setup_limiter_(limiter_now, 10, 5, DeviceAuthLimiter::Policy::Exponential) {}
 
@@ -168,6 +169,10 @@ PortalResponse Portal::Handle(const PortalRequest& request) {
   if (path == "/api/portal/totp/setup/start") return TotpSetupStart(request, *current);
   if (path == "/api/portal/totp/setup/finish") return TotpSetupFinish(request, *current, body);
   if (path == "/api/portal/totp") return TotpVerify(request, *current, body);
+  if (path == "/api/portal/connect") {
+    if (current->session.stage != Stage::Active) return Error(401, "not_signed_in");
+    return Connect(request, *current, body);
+  }
   if (path.rfind("/api/portal/admin/", 0) == 0) {
     if (current->session.stage != Stage::Active) return Error(401, "not_signed_in");
     return Admin(request, *current, path, body);
@@ -348,6 +353,32 @@ PortalResponse Portal::MyDevices(const Current& current) {
   for (const auto& device : library_.AccessibleDevices(current.technician.id))
     devices.push_back(DeviceJson(device, false));
   return Json(200, {{"devices", devices}});
+}
+
+// Issues a one-time connect ticket after checking, at this moment, that the
+// technician is signed in and may reach the device. Every request is logged.
+PortalResponse Portal::Connect(const PortalRequest& request, const Current& current,
+                               const json& body) {
+  const auto field = body.find("device_id");
+  if (field == body.end() || !field->is_string() || !LibraryStore::ValidDeviceId(field->get<std::string>()))
+    return Error(400, "invalid_device_id");
+  const std::string device_id = field->get<std::string>();
+  const auto& technician = current.technician;
+  if (!library_.CanAccess(technician.id, device_id)) {
+    connect_.LogRefused(technician.id, technician.username, device_id, request.source, "", "not_assigned");
+    return Error(403, "not_assigned");
+  }
+  const auto device = library_.FindDevice(device_id);
+  std::string refusal;
+  const auto ticket = connect_.Issue(technician.id, technician.auth_epoch, technician.username,
+                                     device_id, device ? device->name : "", request.source, &refusal);
+  if (!ticket) {
+    if (refusal == "too_many_tickets") return Error(429, "too_many_tickets", 60);
+    return Error(503, "unavailable");
+  }
+  return Json(200, {{"device_id", device_id},
+                    {"ticket", "ticket:" + *ticket},
+                    {"expires_in", ConnectStore::kTicketSeconds}});
 }
 
 PortalResponse Portal::Logout(const PortalRequest& request) {

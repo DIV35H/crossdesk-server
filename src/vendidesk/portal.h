@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "device_auth_limiter.h"
+#include "connect_store.h"
 #include "library_store.h"
 #include "session_store.h"
 #include "technician_store.h"
@@ -70,6 +71,7 @@ class Portal {
   static constexpr const char* kIssuer = "VendiDesk";
 
   Portal(TechnicianStore& technicians, SessionStore& sessions, LibraryStore& library,
+         ConnectStore& connect,
          std::function<int64_t()> now = TechnicianStore::SystemNow,
          DeviceAuthLimiter::Now limiter_now = DeviceAuthLimiter::Clock::now);
 
@@ -97,6 +99,9 @@ class Portal {
   PortalResponse SessionInfo(const Current& current);
   PortalResponse Logout(const PortalRequest& request);
   PortalResponse MyDevices(const Current& current);
+  PortalResponse Connect(const PortalRequest& request, const Current& current,
+                         const nlohmann::json& body);
+  PortalResponse AdminConnections(const PortalRequest& request);
 
   // Admin pages (portal_admin.cpp)
   PortalResponse Admin(const PortalRequest& request, const Current& current,
@@ -122,6 +127,7 @@ class Portal {
   TechnicianStore& technicians_;
   SessionStore& sessions_;
   LibraryStore& library_;
+  ConnectStore& connect_;
   std::function<int64_t()> now_;
   DeviceAuthLimiter setup_limiter_;  // wrong codes while setting up two-step sign-in
   int64_t next_prune_ = 0;

@@ -96,6 +96,9 @@ class SignalServer {
     // Application worker only. Preserve message order across async hashing.
     bool credential_pending = false;
     std::deque<json> deferred_messages;
+    // VendiDesk: set in OnOpen (network thread) before any message is handled.
+    std::string vendidesk_cookie;  // the browser's Cookie header; never logged
+    std::string vendidesk_source;  // visitor address (proxy header trusted only from our nginx)
   };
   using Tcp = websocketpp::lib::asio::ip::tcp;
   using Hdl = websocketpp::connection_hdl;

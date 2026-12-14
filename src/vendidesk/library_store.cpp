@@ -225,6 +225,18 @@ void LibraryStore::FillLinks(DeviceRecord& device) {
   }
 }
 
+bool LibraryStore::IsEnrolled(const std::string& device_id) {
+  if (!ValidDeviceId(device_id)) return false;
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  Statement stmt(db_, "SELECT 1 FROM vd_devices WHERE device_id=?1;");
+  if (!stmt) throw std::runtime_error("cannot read the device library");
+  stmt.Bind(1, device_id);
+  const int result = stmt.Step();
+  if (result == SQLITE_ROW) return true;
+  if (result == SQLITE_DONE) return false;
+  throw std::runtime_error("cannot read the device library");
+}
+
 std::optional<DeviceRecord> LibraryStore::FindDevice(const std::string& device_id) {
   if (!ValidDeviceId(device_id)) return std::nullopt;
   std::lock_guard<std::recursive_mutex> lock(mutex_);
