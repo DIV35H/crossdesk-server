@@ -168,18 +168,18 @@ int main() {
     };
 
     // ---- passwords and invites
-    Expect(join(managed.device_id, managed.password, "").empty(), "managed device: the correct fixed password is refused");
-    auto log = LastLog(connect);
-    Expect(log.outcome == "refused" && log.reason == "password_not_allowed" && log.source == "203.0.113.7" &&
-               log.device_name == "Front desk PC",
-           "the refused password attempt is logged with the visitor's address");
-    Expect(join(managed.device_id, "invite:whatever", "").empty() && LastLog(connect).reason == "invite_not_allowed",
-           "managed device: invite codes are refused and logged");
+    // Since 2026-12-15 library devices accept their password and codes too.
+    const auto by_password = join(managed.device_id, managed.password, "");
+    Expect(!by_password.empty(), "managed device: the correct fixed password is accepted");
+    // (Logging of password connections is covered in vendidesk_revoke_test.)
+    negotiation.EndGuestSession(managed.device_id, by_password);
+    Expect(join(managed.device_id, "invite:ABCDEF23", "").empty(),
+           "managed device: a wrong temporary code is refused");
     sent.clear();
     negotiation.query_user_id_list(host_hdl, {{"transmission_id", managed.device_id + "@" + managed.password}},
                                    "172.30.99.10");
-    Expect(!sent.empty() && sent.back().message.value("status", "") == "failed",
-           "managed device: password not checked for the member list either");
+    Expect(!sent.empty() && sent.back().message.value("status", "") != "failed",
+           "managed device: the member list accepts the password as well");
     Expect(!join(other.device_id, other.password, "").empty(),
            "a device outside the library still accepts its password (switch off)");
 
@@ -189,7 +189,7 @@ int main() {
            "no ticket for a device that is not yours, and the attempt is logged");
     std::string ticket = ticket_for(alice_browser, managed.device_id);
     Expect(ticket.rfind("ticket:", 0) == 0 && ticket.size() == 71, "a ticket for an assigned device");
-    log = LastLog(connect);
+    auto log = LastLog(connect);
     Expect(log.outcome == "allowed" && log.username == "alice" && log.source == "198.51.100.40",
            "issuing a ticket is logged as allowed");
     {
@@ -231,7 +231,9 @@ int main() {
     Expect(join(other.device_id, ticket, alice_browser.CookieHeader()).empty() &&
                LastLog(connect).reason == "ticket_for_other_device",
            "a ticket for one device does not open another");
-    Expect(join(other.device_id, other.password, "").empty(), "once enrolled, the second device refuses its password too");
+    const auto other_by_password = join(other.device_id, other.password, "");
+    Expect(!other_by_password.empty(), "once enrolled, the second device still accepts its password");
+    negotiation.EndGuestSession(other.device_id, other_by_password);
 
     ticket = ticket_for(alice_browser, managed.device_id);
     library.SetDeviceAccess(managed.device_id, {}, {});

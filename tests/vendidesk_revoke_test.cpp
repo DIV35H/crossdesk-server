@@ -196,9 +196,10 @@ int main() {
     Expect(join(customer_pc.device_id, "invite:ABCDEF23", alice_browser.CookieHeader()).empty() &&
                LastLog(connect).method == "invite" && LastLog(connect).outcome == "refused",
            "a temporary code is checked and logged the same way");
-    Expect(join(library_pc.device_id, library_pc.password, alice_browser.CookieHeader()).empty() &&
-               LastLog(connect).reason == "password_not_allowed" && LastLog(connect).username == "alice",
-           "library devices still refuse passwords, even from a signed-in technician");
+    const auto alice_library_pw = join(library_pc.device_id, library_pc.password, alice_browser.CookieHeader());
+    Expect(!alice_library_pw.empty() && LastLog(connect).method == "password" &&
+               LastLog(connect).outcome == "connected" && LastLog(connect).username == "alice",
+           "library devices accept their password too (since 2026-12-15), logged under the technician");
 
     // Guess limit per technician (counted from the log).
     for (int i = 0; i < 9; ++i)
@@ -243,9 +244,9 @@ int main() {
     library.SetDeviceAccess(library_pc.device_id, {alice->id}, {});
     library.EnrolDevice(customer_pc.device_id, "Customer PC", "", "admin:test");
     orders = hooks.AccessSweep();
-    Expect(HasOrder(orders, anonymous, "device_now_in_library") &&
-               HasOrder(orders, alice_temp, "access_removed"),
-           "a device put into the library ends anonymous and unassigned temporary sessions");
+    Expect(!HasOrder(orders, anonymous, "device_now_in_library") && !HasOrder(orders, alice_temp, "access_removed") &&
+               orders.empty(),
+           "putting a device into the library does not end password sessions to it");
     for (const auto& order : orders) {
       hooks.EndingSession(order);
       negotiation.EndGuestSession(order.device_id, order.client_id);
@@ -283,8 +284,9 @@ int main() {
     Expect(!alice_third.empty(), "alice connected a third time");
     technicians.SetDisabled(alice->id, true);
     orders = hooks.AccessSweep();
-    Expect(orders.size() == 1 && HasOrder(orders, alice_third, "account_disabled"),
-           "disabling the account ends her session");
+    Expect(HasOrder(orders, alice_third, "account_disabled") && HasOrder(orders, alice_temp, "account_disabled") &&
+               HasOrder(orders, alice_library_pw, "account_disabled") && !HasOrder(orders, anonymous, "account_disabled"),
+           "disabling the account ends all her sessions, password ones included");
     for (const auto& order : orders) hooks.EndingSession(order);
     technicians.SetDisabled(alice->id, false);
     Expect(hooks.AccessSweep().empty(), "an ended session is not ended again after re-enabling");

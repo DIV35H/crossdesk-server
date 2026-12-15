@@ -103,14 +103,12 @@ bool ServerHooks::SubmitHttp(PortalRequest request, std::function<bool()> alive,
   });
 }
 
+// Since 2026-12-15 (owner's decision) devices in the library accept their
+// password and temporary code too, like any other device; only the
+// "technician sign-in required" switch restricts passwords.
 bool ServerHooks::AllowsPassword(const std::string& device_id) {
-  if (require_ticket_) return false;
-  try {
-    return !library_->IsEnrolled(device_id);
-  } catch (const std::exception& error) {
-    LOG_ERROR("VendiDesk: connection policy check failed: {}", error.what());
-    return false;  // fail closed
-  }
+  (void)device_id;
+  return !require_ticket_;
 }
 
 bool ServerHooks::RedeemTicket(const std::string& device_id, const std::string& ticket,
@@ -187,8 +185,6 @@ ServerHooks::Attempt ServerHooks::BeginPassword(const std::string& device_id,
       connect_->LogRefused(technician_id, username, device_id, source, client_id, reason);
       return Attempt{false, 0};
     };
-    if (library_->IsEnrolled(device_id))
-      return refuse(method == "invite" ? "invite_not_allowed" : "password_not_allowed");
     if (!technician && require_ticket_) return refuse("sign_in_required");
     if (technician) {
       const auto wrong = connect_->CountRefusals(technician_id, "password_verification_failed",
@@ -236,12 +232,11 @@ std::vector<ServerHooks::EndOrder> ServerHooks::AccessSweep() {
         const auto& technician = account->second;
         if (!technician || technician->disabled) reason = "account_disabled";
         else if (open.auth_epoch != 0 && technician->auth_epoch != open.auth_epoch) reason = "account_changed";
+        // Library assignments govern ticket sessions only; a password or
+        // temporary-code session rests on knowing the device's secret.
         else if (open.method == "ticket" && !managed->second) reason = "device_removed_from_library";
-        else if (managed->second && !library_->CanAccess(open.technician_id, open.device_id))
+        else if (open.method == "ticket" && !library_->CanAccess(open.technician_id, open.device_id))
           reason = "access_removed";
-      } else if (managed->second) {
-        // An anonymous password session to a device enrolled since.
-        reason = "device_now_in_library";
       }
       if (reason) orders.push_back({open.log_id, open.device_id, open.client_id, reason});
     }

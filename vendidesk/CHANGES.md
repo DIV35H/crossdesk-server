@@ -167,3 +167,15 @@ uses it yet, so the running server behaves exactly as before.
   `GET /api/portal/admin/connections` takes filters (technician, device,
   outcome, from, to, page size).
 - `tests/vendidesk_enrol_test.cpp`.
+
+## 2026-12-15 – Library devices accept their password (owner's decision)
+
+- `src/vendidesk/server_hooks.{h,cpp}`: devices in the library now accept
+  their fixed password and the app's temporary code, like any other device
+  (still logged; still refused for everyone not signed in when
+  `VENDIDESK_REQUIRE_TICKET=1`). Removing a technician's assignment, or the
+  device from the library, now ends only connect-ticket sessions; disabling
+  or changing an account still ends all of that technician's sessions.
+  Putting a device into the library no longer ends password sessions.
+- `tests/vendidesk_connect_test.cpp`, `tests/vendidesk_revoke_test.cpp`:
+  updated for the new rule.

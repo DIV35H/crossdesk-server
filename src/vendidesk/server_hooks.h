@@ -55,8 +55,8 @@ class ServerHooks {
   // worker thread). None of these throw.
 
   // False when the fixed device password and invite codes must not be
-  // accepted for this device: it is in the library ("managed"), or the
-  // server-wide switch VENDIDESK_REQUIRE_TICKET is on.
+  // accepted: the server-wide switch VENDIDESK_REQUIRE_TICKET is on. Since
+  // 2026-12-15 devices in the library accept them like any other device.
   bool AllowsPassword(const std::string& device_id);
   // Redeems a connect ticket once. The connection presenting it must carry
   // the portal cookie of the same technician, still signed in. Logged
