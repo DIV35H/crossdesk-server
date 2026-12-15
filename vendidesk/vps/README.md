@@ -100,7 +100,14 @@ The website side lives in the web-client repository:
      hotspot): in the session menu, *Network status* may show *Relay* - that
      is the relay doing its job.
 
-9. **Afterwards:**
+9. **Publish the installer** for the Download page (installers are not in
+   the move bundle). Copy the `.exe` to the VPS, then:
+
+   ```bash
+   sudo bash /opt/vendidesk-src/crossdesk-web-client/vendidesk/deploy/publish-installer.sh /root/VendiDesk-win-x64-1.7.10-unsigned.exe 1.7.10
+   ```
+
+10. **Afterwards:**
    - Delete the bundle on the VPS (`/root/move-<date>.tar.gz`) and keep the
      copy in `/opt/vendidesk-backups` on the old VM, or delete it there too.
    - SSH: log in with a key, then turn off password login
