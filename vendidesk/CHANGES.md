@@ -179,3 +179,16 @@ uses it yet, so the running server behaves exactly as before.
   Putting a device into the library no longer ends password sessions.
 - `tests/vendidesk_connect_test.cpp`, `tests/vendidesk_revoke_test.cpp`:
   updated for the new rule.
+
+## 2026-12-15 – Ready to move to a cloud server
+
+- New `vendidesk/vps/`: `README.md` (step-by-step move guide),
+  `make-move-bundle.sh` (packs settings and an online, integrity-checked copy
+  of the database), `vps.env.example` (the values to fill in; no secrets) and
+  `setup-vps.sh` (Ubuntu 24.04: Docker, ufw firewall, fail2ban, automatic
+  security updates, restores settings with the new addresses and relay name,
+  restores the database, builds and starts the server and relay, deploys the
+  website bound to 127.0.0.1 for a Cloudflare tunnel on the same server).
+- Tested on the test VM: bundle made while the server ran; restored into a
+  throwaway in-memory server, which started, made new certificates for its
+  address and had the same accounts as the live server.
